@@ -4,8 +4,8 @@ import com.chico.dbinspector.email.ComparisonPreviewRequest
 import com.chico.dbinspector.email.ComparisonPreviewResponse
 import com.chico.dbinspector.email.EmailReportRequest
 import com.chico.dbinspector.email.EmailReportScheduler
+import com.chico.dbinspector.email.EmailScheduleExecutionPage
 import com.chico.dbinspector.email.EmailScheduleResponse
-import com.chico.dbinspector.util.ReadOnlySqlValidator
 import com.chico.dbinspector.web.UpstreamContext
 import jakarta.validation.Valid
 import org.springframework.http.ResponseEntity
@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 @RestController
@@ -34,34 +35,21 @@ class EmailScheduleController(
 
     @PostMapping
     @PreAuthorize("hasAuthority('EMAIL_SCHEDULE_WRITE')")
-    fun create(
-        @Valid @RequestBody body: EmailReportRequest,
-        ctx: UpstreamContext
-    ): EmailScheduleResponse {
-        val query = body.sql.trim()
-        require(query.isNotEmpty()) { "SQL nao pode ser vazia" }
-        ReadOnlySqlValidator.requireReadOnly(query)
-        require(!body.time.isNullOrBlank() && !body.days.isNullOrEmpty()) {
-            "Para agendar informe 'time' (HH:mm) e pelo menos um dia em 'days'"
-        }
-        return scheduler.scheduleDetailed(body, ctx, query)
-    }
+    fun create(@Valid @RequestBody body: EmailReportRequest): EmailScheduleResponse =
+        scheduler.scheduleDetailed(body, body.sql.trim())
 
     @PutMapping("/{id}")
     @PreAuthorize("hasAuthority('EMAIL_SCHEDULE_WRITE')")
-    fun update(
+    fun update(@PathVariable id: String, @Valid @RequestBody body: EmailReportRequest): EmailScheduleResponse =
+        scheduler.updateSchedule(id, body, body.sql.trim())
+
+    @GetMapping("/{id}/executions")
+    @PreAuthorize("hasAuthority('EMAIL_SCHEDULE_READ')")
+    fun executions(
         @PathVariable id: String,
-        @Valid @RequestBody body: EmailReportRequest,
-        ctx: UpstreamContext
-    ): EmailScheduleResponse {
-        val query = body.sql.trim()
-        require(query.isNotEmpty()) { "SQL nao pode ser vazia" }
-        ReadOnlySqlValidator.requireReadOnly(query)
-        require(!body.time.isNullOrBlank() && !body.days.isNullOrEmpty()) {
-            "Para agendar informe 'time' (HH:mm) e pelo menos um dia em 'days'"
-        }
-        return scheduler.updateSchedule(id, body, ctx, query)
-    }
+        @RequestParam(defaultValue = "0") page: Int,
+        @RequestParam(defaultValue = "20") size: Int
+    ): EmailScheduleExecutionPage = scheduler.executions(id, page, size)
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAuthority('EMAIL_SCHEDULE_WRITE')")

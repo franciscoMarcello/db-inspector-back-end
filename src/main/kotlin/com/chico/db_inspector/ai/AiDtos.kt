@@ -254,6 +254,9 @@ data class AiReportSummary(
     val rascunho: Boolean,
     val rascunhoAberto: Int?,
     val templateId: String?,
+    val publicado: Boolean,
+    val arquivado: Boolean,
+    val temTemplatePdf: Boolean,
     val variaveis: List<String>,
     val atualizadoEm: Long
 )

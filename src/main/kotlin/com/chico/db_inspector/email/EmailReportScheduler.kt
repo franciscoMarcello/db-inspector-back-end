@@ -1,13 +1,16 @@
 package com.chico.dbinspector.email
 
-import com.chico.dbinspector.report.ReportRunRequest
 import com.chico.dbinspector.report.ReportService
+import com.chico.dbinspector.auth.AuthUserPrincipal
 import com.chico.dbinspector.service.HanaQueryService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.util.ReadOnlySqlValidator
 import com.chico.dbinspector.web.UpstreamContext
 import org.quartz.CronScheduleBuilder
+import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.ObjectMapper
 import org.quartz.JobBuilder
+import org.quartz.JobDataMap
 import org.quartz.JobKey
 import org.quartz.Scheduler
 import org.quartz.Trigger
@@ -15,12 +18,19 @@ import org.quartz.TriggerBuilder
 import org.quartz.TriggerKey
 import org.quartz.impl.matchers.GroupMatcher
 import org.slf4j.LoggerFactory
+import org.springframework.http.HttpStatus
+import org.springframework.security.access.prepost.PreAuthorize
+import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.web.server.ResponseStatusException
 import org.springframework.stereotype.Service
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.Date
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 data class ScheduledReportResult(
     val id: String,
@@ -36,13 +46,20 @@ class EmailReportScheduler(
     private val comparisonService: EmailComparisonService,
     private val hanaQueryService: HanaQueryService,
     private val reportService: ReportService,
-    private val cronService: EmailScheduleCronService
+    private val cronService: EmailScheduleCronService,
+    private val mapper: ObjectMapper,
+    private val executionService: EmailScheduleExecutionService
 ) {
     private val log = LoggerFactory.getLogger(EmailReportScheduler::class.java)
+    // Implantacao de um servidor so: um lock em memoria basta para serializar update/delete/pause e a limpeza.
+    private val scheduleLock = ReentrantLock()
+    private val LEGACY_PDF_MESSAGE = ScheduleMessages.LEGACY_REPORT_PDF
 
     fun sendNow(body: EmailReportRequest, ctx: UpstreamContext, query: String): EmailSendResult {
         ReadOnlySqlValidator.requireReadOnly(query)
-        validateAdvancedOptions(body)
+        validateAdvancedOptions(body, "SQL")
+        emailService.parseRecipients(body.to, "to")
+        emailService.parseRecipients(body.cc, "cc")
 
         val result = sqlExecClient.exec(
             endpointUrl = ctx.endpointUrl,
@@ -57,24 +74,16 @@ class EmailReportScheduler(
         var comparisonDetail: ComparisonEmailDetail? = null
 
         if (body.attachPdf == true) {
-            val pdfMode = normalizePdfMode(body.pdfMode)
-            val pdfBytes = if (pdfMode == "scheduled_sql") {
-                emailService.generateScheduledSqlPdf(
+            extraAttachments += EmailAttachment(
+                filename = "agendamento-sql.pdf",
+                contentType = "application/pdf",
+                bytes = emailService.generateScheduledSqlPdf(
                     title = body.pdfTitle,
                     subtitle = body.pdfSubtitle,
                     includeSummary = body.pdfIncludeSummary ?: true,
                     maxRows = body.pdfMaxRows ?: 2000,
                     queryResult = result
                 )
-            } else {
-                val reportId = requireNotNull(body.reportId) { "Para anexar PDF, informe 'reportId'" }
-                reportService.generatePdf(reportId, ctx, ReportRunRequest())
-            }
-            val reportId = body.reportId
-            extraAttachments += EmailAttachment(
-                filename = if (pdfMode == "scheduled_sql") "agendamento-sql.pdf" else "report-$reportId.pdf",
-                contentType = "application/pdf",
-                bytes = pdfBytes
             )
         }
 
@@ -110,11 +119,13 @@ class EmailReportScheduler(
                 groups = comparisonDetail?.groups ?: emptyList(),
                 maxRowsPerSheet = 50_000
             )
-            extraAttachments += EmailAttachment(
-                filename = "comparacao-agromobi-sap.xlsx",
-                contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                bytes = comparisonWorkbook
-            )
+            if (body.attachXlsx ?: true) {
+                extraAttachments += EmailAttachment(
+                    filename = "comparacao-agromobi-sap.xlsx",
+                    contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    bytes = comparisonWorkbook
+                )
+            }
 
             payloadForEmail = mapOf(
                 "data" to listOf(
@@ -134,7 +145,7 @@ class EmailReportScheduler(
         return emailService.sendReport(
             request = body,
             queryResult = payloadForEmail,
-            extraAttachments = if (includeTabularXlsx) extraAttachments else emptyList(),
+            extraAttachments = extraAttachments,
             attachTabularXlsx = includeDefaultTableAttachment,
             comparisonDetail = comparisonDetail
         )
@@ -203,29 +214,31 @@ class EmailReportScheduler(
 
     fun runNow(id: String) {
         val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        scheduler.triggerJob(key)
+        scheduler.triggerJob(key, JobDataMap(mapOf("triggeredBy" to (currentUserEmail() ?: "MANUAL"))))
         log.info("Email schedule triggered manually scheduleId={}", id)
     }
 
     private val jobGroup = "email-report"
 
-    fun schedule(body: EmailReportRequest, ctx: UpstreamContext, query: String): ScheduledReportResult {
-        val scheduled = scheduleInternal(body, ctx, query)
+    /** Chamado pelo /email/send recorrente: exige a mesma permissao do POST /schedules. */
+    @PreAuthorize("hasAuthority('EMAIL_SCHEDULE_WRITE')")
+    fun schedule(body: EmailReportRequest, query: String): ScheduledReportResult {
+        val scheduled = scheduleInternal(body, query)
         return ScheduledReportResult(id = scheduled.id, cron = scheduled.cron, nextRun = scheduled.nextRun?.let {
             ZonedDateTime.parse(it)
         })
     }
 
     /** paused=true cria como rascunho: so dispara depois que uma pessoa retomar (resume). */
-    fun scheduleDetailed(body: EmailReportRequest, ctx: UpstreamContext, query: String, paused: Boolean = false): EmailScheduleResponse =
-        scheduleInternal(body, ctx, query, paused)
+    fun scheduleDetailed(body: EmailReportRequest, query: String, paused: Boolean = false): EmailScheduleResponse =
+        scheduleInternal(body, query, paused)
 
     fun listSchedules(): List<EmailScheduleResponse> {
         val jobKeys = scheduler.getJobKeys(GroupMatcher.anyGroup())
         return jobKeys.mapNotNull { key ->
             val detail = scheduler.getJobDetail(key) ?: return@mapNotNull null
             if (detail.jobClass != EmailReportJob::class.java) return@mapNotNull null
-            val trigger = scheduler.getTriggersOfJob(key).firstOrNull()
+            val trigger = scheduler.getTrigger(triggerKeyFor(key.name, key.group))
             toScheduleResponse(detail, trigger)
         }.sortedBy { it.nextRun ?: "" }
     }
@@ -233,132 +246,157 @@ class EmailReportScheduler(
     fun getSchedule(id: String): EmailScheduleResponse {
         val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
         val detail = scheduler.getJobDetail(key) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        val trigger = scheduler.getTriggersOfJob(key).firstOrNull()
+        val trigger = scheduler.getTrigger(triggerKeyFor(key.name, key.group))
         return toScheduleResponse(detail, trigger)
-            ?: throw IllegalArgumentException("Agendamento nao encontrado")
     }
 
-    fun updateSchedule(id: String, body: EmailReportRequest, ctx: UpstreamContext, query: String): EmailScheduleResponse {
-        ReadOnlySqlValidator.requireReadOnly(query)
-        validateAdvancedOptions(body)
-        val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        val (hour, minute) = cronService.parseTime(body.time)
-        val days = cronService.parseDays(body.days)
-        val cron = cronService.buildCron(hour, minute, days)
+    fun updateSchedule(id: String, body: EmailReportRequest, query: String): EmailScheduleResponse {
+        val caller = requireOwner()
+        return scheduleLock.withLock {
+            val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
+            val plan = plan(body, query)
 
-        val detail = scheduler.getJobDetail(key) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        detail.jobDataMap.apply {
-            put("endpointUrl", ctx.endpointUrl)
-            put("bearer", ctx.bearer)
-            put("sql", query)
-            put("to", body.to)
-            put("cc", body.cc ?: "")
-            put("subject", body.subject ?: "")
-            put("asDict", body.asDict ?: true)
-            put("withDescription", body.withDescription ?: true)
-            put("attachXlsx", body.attachXlsx ?: true)
-            put("message", body.message ?: "")
-            put("reportId", body.reportId?.toString() ?: "")
-            put("attachPdf", body.attachPdf ?: false)
-            put("pdfMode", normalizePdfMode(body.pdfMode))
-            put("pdfTitle", body.pdfTitle ?: "")
-            put("pdfSubtitle", body.pdfSubtitle ?: "")
-            put("pdfIncludeSummary", body.pdfIncludeSummary ?: true)
-            put("pdfMaxRows", body.pdfMaxRows ?: 2000)
-            put("compareWithSap", body.compareWithSap ?: false)
-            put("comparisonTitle", body.comparisonTitle ?: "")
-            put("comparisonNote", body.comparisonNote ?: "")
-            put("secondSql", body.secondSql ?: "")
-            put("comparisonKey", body.comparisonKey ?: "")
-            put("comparisonTolerances", comparisonService.serializeTolerances(body.comparisonTolerances))
-            put("comparisonTolerancePercents", comparisonService.serializeTolerances(body.comparisonTolerancePercents))
-            put("comparisonColumns", comparisonService.serializeColumns(body.comparisonColumns))
-            put("comparisonIgnoreColumns", comparisonService.serializeColumns(body.comparisonIgnoreColumns))
-            put("comparisonGroupBy", body.comparisonGroupBy ?: "")
-            put("comparisonValueColumn", body.comparisonValueColumn ?: "")
-            put("comparisonTopN", body.comparisonTopN ?: 10)
-            put("sendOnlyIfDifferent", body.sendOnlyIfDifferent ?: true)
-            put("time", body.time)
-            put("days", days.joinToString(",") { it.name })
+            val detail = scheduler.getJobDetail(key) ?: throw IllegalArgumentException("Agendamento nao encontrado")
+            // Chaves antigas: o contexto do upstream agora e' resolvido na execucao, sem token guardado no Quartz.
+            detail.jobDataMap.remove("endpointUrl")
+            detail.jobDataMap.remove("bearer")
+            // O dono original continua sendo quem recebe avisos e le o historico; so agendamento sem dono passa ao editor.
+            val existing = detail.jobDataMap
+            val owner = if (!existing.getString("createdById").isNullOrBlank()) {
+                Owner(existing.getString("createdById"), existing.getString("createdBy")?.takeIf { it.isNotBlank() })
+            } else caller
+            detail.jobDataMap.putAll(jobData(body, query, plan, owner))
+            scheduler.addJob(detail, true, true)
+
+            val triggerKey = triggerKeyFor(id, key.group)
+            val old = scheduler.getTrigger(triggerKey) as? org.quartz.CronTrigger
+            val state = if (old == null) Trigger.TriggerState.NONE else scheduler.getTriggerState(triggerKey)
+            // Pausado ou sem trigger: o trigger nao e' tocado (rescheduleJob o reinstalaria como ativo e o
+            // agendador poderia despacha-lo antes da pausa). So o JobDetail muda; o resume instala o cron novo.
+            if (old == null || state == Trigger.TriggerState.PAUSED || state == Trigger.TriggerState.NONE) {
+                return@withLock toScheduleResponse(detail, old)
+            }
+            val trigger = cronTrigger(triggerKey, detail, plan.cron, old.misfireInstruction)
+            // null = o trigger sumiu entre a leitura e a troca: nada foi gravado e o status NONE e' o real.
+            val replaced = scheduler.rescheduleJob(triggerKey, trigger)
+            toScheduleResponse(detail, if (replaced == null) null else trigger)
         }
-        scheduler.addJob(detail, true, true)
+    }
 
-        val triggerKey = triggerKeyFor(id, key.group)
-        val trigger = TriggerBuilder.newTrigger()
-            .withIdentity(triggerKey)
-            .forJob(detail)
-            .withSchedule(
-                CronScheduleBuilder.cronSchedule(cron)
-                    .inTimeZone(TimeZone.getTimeZone(cronService.scheduleZone))
-            )
-            .build()
-        scheduler.rescheduleJob(triggerKey, trigger)
-
-        return toScheduleResponse(detail, trigger)
-            ?: throw IllegalArgumentException("Agendamento nao encontrado")
+    private fun cronTrigger(key: TriggerKey, detail: org.quartz.JobDetail, cron: String, misfire: Int?): Trigger {
+        val schedule = CronScheduleBuilder.cronSchedule(cron)
+            .inTimeZone(TimeZone.getTimeZone(cronService.scheduleZone))
+            .let { builder ->
+                when (misfire) {
+                    Trigger.MISFIRE_INSTRUCTION_IGNORE_MISFIRE_POLICY -> builder.withMisfireHandlingInstructionIgnoreMisfires()
+                    org.quartz.CronTrigger.MISFIRE_INSTRUCTION_DO_NOTHING -> builder.withMisfireHandlingInstructionDoNothing()
+                    org.quartz.CronTrigger.MISFIRE_INSTRUCTION_FIRE_ONCE_NOW -> builder.withMisfireHandlingInstructionFireAndProceed()
+                    else -> builder
+                }
+            }
+        return TriggerBuilder.newTrigger().withIdentity(key).forJob(detail).withSchedule(schedule).build()
     }
 
     fun pauseSchedule(id: String) {
         val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        scheduler.pauseTrigger(triggerKeyFor(id, key.group))
+        scheduleLock.withLock { scheduler.pauseTrigger(triggerKeyFor(id, key.group)) }
     }
 
     fun resumeSchedule(id: String) {
         val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        scheduler.resumeTrigger(triggerKeyFor(id, key.group))
+        scheduleLock.withLock {
+            val triggerKey = triggerKeyFor(id, key.group)
+            val detail = scheduler.getJobDetail(key) ?: throw IllegalArgumentException("Agendamento nao encontrado")
+            val old = scheduler.getTrigger(triggerKey) as? org.quartz.CronTrigger
+            val storedCron = detail.jobDataMap.getString("cron")?.takeIf { it.isNotBlank() }
+            when {
+                // Sem trigger (ex.: edicao de agendamento sem gatilho): instala o do JobDetail, agora ativo.
+                old == null && storedCron != null -> scheduler.scheduleJob(cronTrigger(triggerKey, detail, storedCron, null))
+                old == null -> throw IllegalArgumentException("Agendamento sem gatilho para retomar")
+                // Editado enquanto pausado: ativar e' a intencao explicita, entao o cron novo entra em vigor ja.
+                storedCron != null && storedCron != old.cronExpression ->
+                    scheduler.rescheduleJob(triggerKey, cronTrigger(triggerKey, detail, storedCron, old.misfireInstruction))
+                else -> scheduler.resumeTrigger(triggerKey)
+            }
+        }
     }
 
     fun deleteSchedule(id: String) {
         val key = findJobKey(id) ?: throw IllegalArgumentException("Agendamento nao encontrado")
-        scheduler.deleteJob(key)
+        scheduleLock.withLock { scheduler.deleteJob(key) }
     }
 
-    private fun scheduleInternal(body: EmailReportRequest, ctx: UpstreamContext, query: String, paused: Boolean = false): EmailScheduleResponse {
-        ReadOnlySqlValidator.requireReadOnly(query)
-        validateAdvancedOptions(body)
+    private data class SchedulePlan(val source: String, val frequency: String, val days: List<DayOfWeek>, val cron: String)
+
+    /** Valida tudo (fonte, destinatarios, frequencia, relatorio e parametros) antes de gravar no Quartz. */
+    private fun plan(body: EmailReportRequest, query: String): SchedulePlan {
+        val source = normalizeSource(body.source)
+        if (source == "SQL") {
+            require(query.isNotBlank()) { "SQL nao pode ser vazia" }
+            ReadOnlySqlValidator.requireReadOnly(query)
+        }
+        validateAdvancedOptions(body, source)
+        emailService.parseRecipients(body.to, "to")
+        emailService.parseRecipients(body.cc, "cc")
         val (hour, minute) = cronService.parseTime(body.time)
-        val days = cronService.parseDays(body.days)
-        val cron = cronService.buildCron(hour, minute, days)
+        val frequency = cronService.parseFrequency(body.frequency)
+        val days = if (frequency == "WEEKLY") cronService.parseDays(body.days) else emptyList()
+        val cron = cronService.buildCron(frequency, hour, minute, days, body.monthDay)
+        return SchedulePlan(source, frequency, days, cron)
+    }
+
+    private fun jobData(body: EmailReportRequest, query: String, plan: SchedulePlan, owner: Owner?): JobDataMap = JobDataMap().apply {
+        put("source", plan.source)
+        put("cron", plan.cron)
+        put("frequency", plan.frequency)
+        put("monthDay", body.monthDay?.takeIf { plan.frequency == "MONTHLY" } ?: 0)
+        put("reportParams", if (plan.source == "REPORT") mapper.writeValueAsString(body.reportParams) else "{}")
+        put("createdBy", owner?.email ?: "")
+        put("createdById", owner?.id ?: "")
+        put("sql", if (plan.source == "SQL") query else "")
+        put("to", body.to)
+        put("cc", body.cc ?: "")
+        put("subject", body.subject ?: "")
+        put("asDict", body.asDict ?: true)
+        put("withDescription", body.withDescription ?: true)
+        put("attachXlsx", body.attachXlsx ?: true)
+        put("message", body.message ?: "")
+        put("reportId", if (plan.source == "REPORT") body.reportId?.toString() ?: "" else "")
+        put("attachPdf", body.attachPdf ?: false)
+        put("pdfMode", normalizePdfMode(body.pdfMode))
+        put("pdfTitle", body.pdfTitle ?: "")
+        put("pdfSubtitle", body.pdfSubtitle ?: "")
+        put("pdfIncludeSummary", body.pdfIncludeSummary ?: true)
+        put("pdfMaxRows", body.pdfMaxRows ?: 2000)
+        put("compareWithSap", body.compareWithSap ?: false)
+        put("comparisonTitle", body.comparisonTitle ?: "")
+        put("comparisonNote", body.comparisonNote ?: "")
+        put("secondSql", body.secondSql ?: "")
+        put("comparisonKey", body.comparisonKey ?: "")
+        put("comparisonTolerances", comparisonService.serializeTolerances(body.comparisonTolerances))
+        put("comparisonTolerancePercents", comparisonService.serializeTolerances(body.comparisonTolerancePercents))
+        put("comparisonColumns", comparisonService.serializeColumns(body.comparisonColumns))
+        put("comparisonIgnoreColumns", comparisonService.serializeColumns(body.comparisonIgnoreColumns))
+        put("comparisonGroupBy", body.comparisonGroupBy ?: "")
+        put("comparisonValueColumn", body.comparisonValueColumn ?: "")
+        put("comparisonTopN", body.comparisonTopN ?: 10)
+        put("sendOnlyIfDifferent", body.sendOnlyIfDifferent ?: true)
+        put("time", body.time)
+        put("days", plan.days.joinToString(",") { it.name })
+    }
+
+    private fun scheduleInternal(body: EmailReportRequest, query: String, paused: Boolean = false): EmailScheduleResponse {
+        val caller = requireOwner()
+        val plan = plan(body, query)
         val id = UUID.randomUUID().toString()
 
         val jobDetail = JobBuilder.newJob(EmailReportJob::class.java)
             .withIdentity(id, jobGroup)
-            .usingJobData("endpointUrl", ctx.endpointUrl)
-            .usingJobData("bearer", ctx.bearer)
-            .usingJobData("sql", query)
-            .usingJobData("to", body.to)
-            .usingJobData("cc", body.cc ?: "")
-            .usingJobData("subject", body.subject ?: "")
-            .usingJobData("asDict", body.asDict ?: true)
-            .usingJobData("withDescription", body.withDescription ?: true)
-            .usingJobData("attachXlsx", body.attachXlsx ?: true)
-            .usingJobData("message", body.message ?: "")
-            .usingJobData("reportId", body.reportId?.toString() ?: "")
-            .usingJobData("attachPdf", body.attachPdf ?: false)
-            .usingJobData("pdfMode", normalizePdfMode(body.pdfMode))
-            .usingJobData("pdfTitle", body.pdfTitle ?: "")
-            .usingJobData("pdfSubtitle", body.pdfSubtitle ?: "")
-            .usingJobData("pdfIncludeSummary", body.pdfIncludeSummary ?: true)
-            .usingJobData("pdfMaxRows", body.pdfMaxRows ?: 2000)
-            .usingJobData("compareWithSap", body.compareWithSap ?: false)
-            .usingJobData("comparisonTitle", body.comparisonTitle ?: "")
-            .usingJobData("comparisonNote", body.comparisonNote ?: "")
-            .usingJobData("secondSql", body.secondSql ?: "")
-            .usingJobData("comparisonKey", body.comparisonKey ?: "")
-            .usingJobData("comparisonTolerances", comparisonService.serializeTolerances(body.comparisonTolerances))
-            .usingJobData("comparisonTolerancePercents", comparisonService.serializeTolerances(body.comparisonTolerancePercents))
-            .usingJobData("comparisonColumns", comparisonService.serializeColumns(body.comparisonColumns))
-            .usingJobData("comparisonIgnoreColumns", comparisonService.serializeColumns(body.comparisonIgnoreColumns))
-            .usingJobData("comparisonGroupBy", body.comparisonGroupBy ?: "")
-            .usingJobData("comparisonValueColumn", body.comparisonValueColumn ?: "")
-            .usingJobData("comparisonTopN", body.comparisonTopN ?: 10)
-            .usingJobData("sendOnlyIfDifferent", body.sendOnlyIfDifferent ?: true)
-            .usingJobData("time", body.time)
-            .usingJobData("days", days.joinToString(",") { it.name })
+            .usingJobData(jobData(body, query, plan, caller))
             .storeDurably()
             .build()
 
-        val cronSchedule = CronScheduleBuilder.cronSchedule(cron)
+        val cronSchedule = CronScheduleBuilder.cronSchedule(plan.cron)
             .inTimeZone(TimeZone.getTimeZone(cronService.scheduleZone))
             // Rascunho: ao ativar, nao manda de uma vez os horarios que passaram enquanto estava pausado.
             .let { if (paused) it.withMisfireHandlingInstructionDoNothing() else it }
@@ -373,54 +411,85 @@ class EmailReportScheduler(
         scheduler.scheduleJob(jobDetail, trigger)
         if (paused) scheduler.pauseTrigger(trigger.key)
 
-        val nextRunInstant = trigger.nextFireTime
-        log.info("Scheduled email with quartz scheduleId={} cron={}", id, cron)
+        log.info("Scheduled email with quartz scheduleId={} cron={}", id, plan.cron)
         return toScheduleResponse(jobDetail, trigger)
-            ?: EmailScheduleResponse(
-                id = id,
-                cron = cron,
-                nextRun = nextRunInstant?.toInstant()?.atZone(cronService.scheduleZone)?.toString(),
-                status = if (paused) "PAUSED" else "NORMAL",
-                time = body.time ?: "",
-                days = days.map { it.name },
-                sql = query,
-                to = body.to,
-                cc = body.cc,
-                subject = body.subject,
-                asDict = body.asDict ?: true,
-                withDescription = body.withDescription ?: true,
-                attachXlsx = body.attachXlsx ?: true,
-                message = body.message,
-                reportId = body.reportId,
-                attachPdf = body.attachPdf ?: false,
-                pdfMode = normalizePdfMode(body.pdfMode),
-                pdfTitle = body.pdfTitle,
-                pdfSubtitle = body.pdfSubtitle,
-                pdfIncludeSummary = body.pdfIncludeSummary ?: true,
-                pdfMaxRows = body.pdfMaxRows ?: 2000,
-                compareWithSap = body.compareWithSap ?: false,
-                comparisonTitle = body.comparisonTitle,
-                comparisonNote = body.comparisonNote,
-                secondSql = body.secondSql,
-                comparisonKey = body.comparisonKey,
-                comparisonTolerances = body.comparisonTolerances,
-                comparisonTolerancePercents = body.comparisonTolerancePercents,
-                comparisonColumns = body.comparisonColumns,
-                comparisonIgnoreColumns = body.comparisonIgnoreColumns,
-                comparisonGroupBy = body.comparisonGroupBy,
-                comparisonValueColumn = body.comparisonValueColumn,
-                comparisonTopN = body.comparisonTopN ?: 10,
-                sendOnlyIfDifferent = body.sendOnlyIfDifferent ?: true
-            )
     }
 
-    private fun validateAdvancedOptions(body: EmailReportRequest) {
-        if (body.attachPdf == true) {
-            val mode = normalizePdfMode(body.pdfMode)
-            if (mode == "report") {
-                require(body.reportId != null) { "Para anexar PDF com mode=report, informe 'reportId'" }
-                body.reportId?.let { reportService.requirePublished(it) }
+    private fun normalizeSource(raw: String?): String {
+        val value = raw?.trim()?.uppercase().takeUnless { it.isNullOrEmpty() } ?: return "SQL"
+        require(value == "SQL" || value == "REPORT") { "Fonte invalida: $raw (use SQL ou REPORT)" }
+        return value
+    }
+
+    /**
+     * Remove bearer/endpointUrl dos jobs antigos. Cada job e' relido dentro do lock (o mesmo de update/delete/pause):
+     * se foi apagado ou ja foi limpo/editado, nao e' regravado.
+     */
+    fun purgeLegacyKeys(): Int {
+        var purged = 0
+        var failed = 0
+        scheduler.getJobKeys(GroupMatcher.anyGroup()).forEach { key ->
+            try {
+                scheduleLock.withLock {
+                    val detail = scheduler.getJobDetail(key) ?: return@withLock
+                    if (detail.jobClass != EmailReportJob::class.java) return@withLock
+                    val data = detail.jobDataMap
+                    if (!data.containsKey("bearer") && !data.containsKey("endpointUrl")) return@withLock
+                    data.remove("bearer")
+                    data.remove("endpointUrl")
+                    scheduler.addJob(detail, true, true)
+                    purged++
+                }
+            } catch (_: Exception) {
+                failed++
             }
+        }
+        log.info("Quartz legacy upstream keys purged jobs={} failed={}", purged, failed)
+        return purged
+    }
+
+    private data class Owner(val id: String?, val email: String?)
+
+    /** So AuthUserPrincipal (UUID do usuario); qualquer outro principal nao pode ser dono. */
+    private fun currentOwner(): Owner? {
+        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthUserPrincipal ?: return null
+        return Owner(id = principal.userId.toString(), email = principal.username)
+    }
+
+    private fun requireOwner(): Owner = currentOwner()
+        ?: throw ResponseStatusException(HttpStatus.FORBIDDEN, "Nao foi possivel identificar o usuario do agendamento")
+
+    private fun currentUserEmail(): String? = currentOwner()?.email
+
+    private fun isAdmin(): Boolean =
+        SecurityContextHolder.getContext().authentication?.authorities.orEmpty().any { it.authority == "ROLE_ADMIN" }
+
+    /** EMAIL_SCHEDULE_READ e (dono pelo UUID do usuario ou ROLE_ADMIN); agendamento sem dono (legado) so o ADMIN. */
+    private fun canReadExecutions(data: JobDataMap?): Boolean {
+        val granted = SecurityContextHolder.getContext().authentication?.authorities.orEmpty().any { it.authority == "EMAIL_SCHEDULE_READ" }
+        if (!granted) return false
+        if (isAdmin()) return true
+        val ownerId = data?.getString("createdById")?.takeIf { it.isNotBlank() } ?: return false
+        return ownerId == currentOwner()?.id
+    }
+
+    /** Historico so para quem passa em [canReadExecutions]; agendamento apagado ou inexistente: so ADMIN. */
+    fun executions(id: String, page: Int, size: Int): EmailScheduleExecutionPage {
+        val data = findJobKey(id)?.let { scheduler.getJobDetail(it) }?.jobDataMap
+        if (!canReadExecutions(data)) throw ResponseStatusException(HttpStatus.FORBIDDEN, "Sem permissao para ver o historico deste agendamento")
+        return executionService.page(id, page, size)
+    }
+
+    private fun validateAdvancedOptions(body: EmailReportRequest, source: String) {
+        if (source == "REPORT") {
+            val reportId = requireNotNull(body.reportId) { "Para a fonte REPORT, informe 'reportId'" }
+            require(body.compareWithSap != true) { "Comparacao com SAP so esta disponivel na fonte SQL" }
+            val params = cronService.resolveParams(body.reportParams, ZonedDateTime.now(cronService.scheduleZone))
+            reportService.requireSchedulable(reportId, body.attachPdf == true, params)
+            return
+        }
+        if (body.attachPdf == true) {
+            require(!(normalizePdfMode(body.pdfMode) == "report" && body.reportId != null)) { LEGACY_PDF_MESSAGE }
             require((body.pdfMaxRows ?: 2000) > 0) { "'pdfMaxRows' deve ser maior que zero" }
         }
         if (body.compareWithSap == true) {
@@ -490,10 +559,14 @@ class EmailReportScheduler(
 
     private fun triggerKeyFor(id: String, group: String) = TriggerKey("trigger-$id", group)
 
-    private fun toScheduleResponse(detail: org.quartz.JobDetail, trigger: Trigger?): EmailScheduleResponse? {
+    private fun toScheduleResponse(detail: org.quartz.JobDetail, trigger: Trigger?): EmailScheduleResponse {
         val data = detail.jobDataMap
-        val cron = (trigger as? org.quartz.CronTrigger)?.cronExpression ?: ""
-        val nextRun = trigger?.nextFireTime?.toInstant()?.atZone(cronService.scheduleZone)?.toString()
+        val triggerCron = (trigger as? org.quartz.CronTrigger)?.cronExpression
+        val storedCron = data.getString("cron")?.takeIf { it.isNotBlank() }
+        // Pausado e editado: o JobDetail manda; sem proxima execucao ate o resume instalar o cron novo.
+        val cron = storedCron ?: triggerCron ?: ""
+        val nextRun = trigger?.takeIf { storedCron == null || storedCron == triggerCron }
+            ?.nextFireTime?.toInstant()?.atZone(cronService.scheduleZone)?.toString()
         val status = trigger?.let { scheduler.getTriggerState(it.key).name } ?: "NONE"
         return EmailScheduleResponse(
             id = detail.key.name,
@@ -529,7 +602,14 @@ class EmailReportScheduler(
             comparisonGroupBy = data.getString("comparisonGroupBy")?.takeIf { it.isNotBlank() },
             comparisonValueColumn = data.getString("comparisonValueColumn")?.takeIf { it.isNotBlank() },
             comparisonTopN = if (data.containsKey("comparisonTopN")) data.getIntValue("comparisonTopN") else 10,
-            sendOnlyIfDifferent = if (data.containsKey("sendOnlyIfDifferent")) data.getBooleanValue("sendOnlyIfDifferent") else true
+            sendOnlyIfDifferent = if (data.containsKey("sendOnlyIfDifferent")) data.getBooleanValue("sendOnlyIfDifferent") else true,
+            source = data.getString("source")?.takeIf { it.isNotBlank() } ?: "SQL",
+            reportParams = data.getString("reportParams")?.takeIf { it.isNotBlank() }
+                ?.let { mapper.readValue(it, object : TypeReference<Map<String, Any>>() {}) } ?: emptyMap(),
+            frequency = data.getString("frequency")?.takeIf { it.isNotBlank() } ?: "WEEKLY",
+            monthDay = if (data.containsKey("monthDay")) data.getIntValue("monthDay").takeIf { it > 0 } else null,
+            createdBy = data.getString("createdBy")?.takeIf { it.isNotBlank() },
+            canReadExecutions = canReadExecutions(data)
         )
     }
 

@@ -59,7 +59,7 @@ class HanaQueryService(
                 }
             }) ?: QueryResult(emptyList(), emptyList())
         } catch (ex: DataAccessException) {
-            log.error("Erro ao executar query no SAP HANA: {}", ex.message)
+            log.error("Erro ao executar query no SAP HANA errorClass={}", ex.javaClass.simpleName)
             throw ResponseStatusException(
                 HttpStatus.BAD_GATEWAY,
                 "Erro ao executar query no SAP HANA"
@@ -96,7 +96,7 @@ class HanaQueryService(
                 }
             }) ?: QueryResult(emptyList(), emptyList())
         } catch (ex: DataAccessException) {
-            log.warn("Erro na consulta da IA no SAP HANA: {}", ex.message)
+            log.warn("Erro na consulta da IA no SAP HANA errorClass={}", ex.javaClass.simpleName)
             throw ResponseStatusException(HttpStatus.BAD_GATEWAY, aiErrorMessage(ex))
         }
     }
@@ -177,7 +177,7 @@ class HanaQueryService(
                 }
             ) ?: emptyList()
         } catch (ex: DataAccessException) {
-            log.error("Erro ao extrair metadados no SAP HANA: {}", ex.message)
+            log.error("Erro ao extrair metadados no SAP HANA errorClass={}", ex.javaClass.simpleName)
             throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Origem secundaria indisponivel")
         }
     }

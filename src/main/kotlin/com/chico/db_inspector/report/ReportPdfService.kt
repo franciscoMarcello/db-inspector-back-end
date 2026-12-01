@@ -110,21 +110,20 @@ class ReportPdfService {
             )
             return pdfBytes
         } catch (ex: JRException) {
+            // Sem a mensagem nem o stack: a excecao do Jasper pode trazer expressao, campo ou valor dos dados.
             log.error(
-                "Falha ao gerar PDF Jasper reportId={} templateId={} templateName={} error={}",
+                "Falha ao gerar PDF Jasper reportId={} templateId={} errorClass={}",
                 reportId,
                 jasperTemplate.id,
-                jasperTemplate.name,
-                ex.message,
-                ex
+                ex.javaClass.simpleName
             )
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Falha ao gerar PDF Jasper: ${ex.message}", ex)
         } catch (ex: IllegalArgumentException) {
             log.warn(
-                "Validacao falhou na geracao de PDF reportId={} templateId={} motivo={}",
+                "Validacao falhou na geracao de PDF reportId={} templateId={} errorClass={}",
                 reportId,
                 jasperTemplate.id,
-                ex.message
+                ex.javaClass.simpleName
             )
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, ex.message ?: "Erro de validacao", ex)
         }
@@ -181,11 +180,10 @@ class ReportPdfService {
             }
         }.getOrElse { ex ->
             log.warn(
-                "Safe mode: nao foi possivel converter {} para {} (valor='{}'). Usando null. motivo={}",
+                "Safe mode: nao foi possivel converter {} para {}. Usando null. errorClass={}",
                 label,
                 expectedClassName,
-                value,
-                ex.message
+                ex.javaClass.simpleName
             )
             null
         }

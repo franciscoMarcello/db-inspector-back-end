@@ -52,7 +52,8 @@ data class ReportResponse(
     val secondSql: String? = null,
     val comparisonKey: String? = null,
     val draft: Boolean = false,
-    val openDraftVersion: Int? = null
+    val openDraftVersion: Int? = null,
+    val hasPdfTemplate: Boolean = false
 )
 
 data class ReportFolderSummaryResponse(

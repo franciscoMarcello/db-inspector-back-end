@@ -2,11 +2,15 @@ package com.chico.dbinspector.report
 
 import com.chico.dbinspector.ai.AiJrxmlGuard
 import com.chico.dbinspector.config.DbInspectorProperties
+import com.chico.dbinspector.email.ScheduleFailure
+import com.chico.dbinspector.email.ScheduleMessages
 import com.chico.dbinspector.service.HanaQueryService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.util.ReadOnlySqlValidator
 import com.chico.dbinspector.web.UpstreamContext
+import org.hibernate.Hibernate
 import org.springframework.data.domain.Sort
+import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -16,6 +20,10 @@ import java.time.Clock
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+
+class ScheduledReportSnapshot(val entity: ReportEntity)
+
+class ScheduledReportRun(val execution: ExecutionResult, val pdf: ByteArray?)
 
 @Service
 class ReportService(
@@ -47,10 +55,13 @@ class ReportService(
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val defaultFilterOptionsLimit = 100
 
-    fun list(): List<ReportResponse> {
+    /** schedulable=true: so publicados, nao arquivados, com template de PDF e que a pessoa pode executar (seletor de agendamento). */
+    fun list(schedulable: Boolean = false): List<ReportResponse> {
+        if (schedulable) requireRunAuthority()
         val openDrafts = versionService.openDraftNumbers()
         return repository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"))
             .filter { accessControl.canViewReport(it) && (!it.draft || accessControl.canEditReport(it)) }
+            .filter { !schedulable || (!it.draft && !it.archived && it.jasperTemplate != null && accessControl.canRunReport(it)) }
             .map { mapperService.toResponse(it, openDrafts[it.id]) }
     }
 
@@ -136,6 +147,85 @@ class ReportService(
             ResponseStatusException(HttpStatus.NOT_FOUND, "Report nao encontrado")
         }
         require(!entity.draft) { "Relatorio em rascunho nao pode ser agendado. Publique antes." }
+    }
+
+    /**
+     * Ao criar/atualizar agendamento (com a pessoa autenticada): REPORT_RUN global + ACL de execucao, publicado,
+     * nao arquivado, template quando vai anexar PDF e parametros ligando as variaveis (sem executar a query).
+     */
+    @Transactional(readOnly = true)
+    fun requireSchedulable(id: UUID, needsPdfTemplate: Boolean, params: Map<String, Any>) {
+        requireRunAuthority()
+        val entity = repository.findById(id).orElseThrow {
+            ResponseStatusException(HttpStatus.NOT_FOUND, "Report nao encontrado")
+        }
+        requireRunnable(entity)
+        require(!entity.draft) { "Relatorio em rascunho nao pode ser agendado. Publique antes." }
+        require(!entity.archived) { "Relatorio arquivado nao pode ser agendado" }
+        if (needsPdfTemplate && entity.jasperTemplate == null) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Relatorio sem template de PDF vinculado")
+        }
+        queryService.buildQueryWithParams(entity.sql.trim(), entity.variables, bindableParams(entity.variables, params))
+    }
+
+    /**
+     * Execucao sem SecurityContext (Quartz), em duas etapas: esta le tudo que precisa numa transacao curta
+     * (o acesso da pessoa foi conferido ao salvar o agendamento) e a transacao fecha antes de consultar/renderizar.
+     */
+    @Transactional(readOnly = true)
+    fun loadScheduled(id: UUID, withPdf: Boolean): ScheduledReportSnapshot {
+        val entity = repository.findById(id).orElseThrow { ScheduleFailure(ScheduleMessages.NOT_FOUND) }
+        if (entity.draft) throw ScheduleFailure(ScheduleMessages.NOT_PUBLISHED)
+        if (entity.archived) throw ScheduleFailure(ScheduleMessages.ARCHIVED)
+        if (withPdf && entity.jasperTemplate == null) throw ScheduleFailure(ScheduleMessages.NO_TEMPLATE)
+        Hibernate.initialize(entity.variables)
+        Hibernate.initialize(entity.jasperTemplate)
+        return ScheduledReportSnapshot(entity)
+    }
+
+    /** Sem transacao aberta: roda a query uma vez e gera o PDF (se pedido e houver linhas) do mesmo resultado. */
+    fun runScheduled(snapshot: ScheduledReportSnapshot, ctx: UpstreamContext, params: Map<String, Any>, withPdf: Boolean): ScheduledReportRun {
+        val entity = snapshot.entity
+        val bound = try {
+            bindableParams(entity.variables, params).also { queryService.buildQueryWithParams(entity.sql.trim(), entity.variables, it) }
+        } catch (ex: IllegalArgumentException) {
+            throw ScheduleFailure(ScheduleMessages.INVALID_PARAM, ex)
+        }
+        val execution = try {
+            executeReport(entity, ctx, bound)
+        } catch (ex: Exception) {
+            throw ScheduleFailure(ScheduleMessages.QUERY, ex)
+        }
+        val pdf = if (withPdf && execution.allRows.isNotEmpty()) {
+            try {
+                pdfService.generatePdf(entity.id ?: error("id ausente"), entity, execution, ReportRunRequest(params = bound, safe = true))
+            } catch (ex: Exception) {
+                throw ScheduleFailure(ScheduleMessages.PDF, ex)
+            }
+        } else null
+        return ScheduledReportRun(execution, pdf)
+    }
+
+    /**
+     * Texto vira valor unico (a virgula faz parte do valor); lista so vale em variavel `multiple`, onde um texto
+     * solto vira lista de um elemento.
+     */
+    private fun bindableParams(variables: List<ReportVariableEntity>, params: Map<String, Any>): Map<String, Any?> {
+        val byKey = variables.associateBy { it.key }
+        return params.mapValues { (key, value) ->
+            val variable = byKey[key]
+            when {
+                variable == null -> value
+                variable.multiple -> if (value is List<*>) value else listOf(value)
+                value is List<*> -> throw IllegalArgumentException("Parametro '$key' nao aceita lista")
+                else -> value
+            }
+        }
+    }
+
+    private fun requireRunAuthority() {
+        val granted = SecurityContextHolder.getContext().authentication?.authorities.orEmpty().any { it.authority == "REPORT_RUN" }
+        if (!granted) throw ResponseStatusException(HttpStatus.FORBIDDEN, "Agendar relatorio exige a permissao REPORT_RUN")
     }
 
     private fun requireRunnable(entity: ReportEntity) {

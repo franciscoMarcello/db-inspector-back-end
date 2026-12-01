@@ -5,9 +5,9 @@ import jakarta.validation.constraints.Size
 import java.util.UUID
 
 data class EmailReportRequest(
-    @field:NotBlank
+    /** Obrigatorio na fonte SQL; ignorado na fonte REPORT. */
     @field:Size(max = 65535)
-    val sql: String,
+    val sql: String = "",
 
     @field:NotBlank
     @field:Size(max = 2048)
@@ -60,6 +60,18 @@ data class EmailReportRequest(
     val time: String? = null,
 
     /** Weekday abbreviations for schedule (mon,tue,wed,thu,fri,sat,sun). */
-    @field:Size(min = 1, max = 7)
-    val days: List<String>? = null
+    @field:Size(max = 7)
+    val days: List<String>? = null,
+
+    /** SQL (padrao) ou REPORT (relatorio publicado em 'reportId'). */
+    @field:Size(max = 16)
+    val source: String? = null,
+
+    /** Parametros do relatorio (fonte REPORT): texto ou lista de textos; aceita tokens @hoje, @ontem, @inicio_mes... */
+    val reportParams: Map<String, Any> = emptyMap(),
+
+    /** DAILY, WEEKLY (padrao, usa 'days') ou MONTHLY (usa 'monthDay'). */
+    @field:Size(max = 16)
+    val frequency: String? = null,
+    val monthDay: Int? = null
 )

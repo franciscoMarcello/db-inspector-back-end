@@ -19,6 +19,8 @@ spring.quartz.properties.org.quartz.jobStore.driverDelegateClass=
 spring.quartz.properties.org.quartz.threadPool.threadCount=
 
 dbinspector.mail.from=
+# dominios permitidos em to/cc (separados por virgula; vale tambem para subdominios)
+dbinspector.mail.allowed-recipient-domains=gruporovema.com.br
 dbinspector.sql-exec-base-url=
 dbinspector.apitoken=
 dbinspector.schedule.preview-limit=

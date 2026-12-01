@@ -38,7 +38,13 @@ data class EmailScheduleResponse(
     val comparisonGroupBy: String?,
     val comparisonValueColumn: String?,
     val comparisonTopN: Int,
-    val sendOnlyIfDifferent: Boolean
+    val sendOnlyIfDifferent: Boolean,
+    val source: String = "SQL",
+    val reportParams: Map<String, Any> = emptyMap(),
+    val frequency: String = "WEEKLY",
+    val monthDay: Int? = null,
+    val createdBy: String? = null,
+    val canReadExecutions: Boolean = false
 )
 
 data class ComparisonPreviewRequest(

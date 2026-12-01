@@ -151,7 +151,7 @@ class AiMcpServerTest {
 
         Mockito.verify(guard).check("SELECT 1", ctx, "sql", true)
         val body = EmailReportRequest(sql = "SELECT 1", to = "a@example.com", time = "08:00", days = listOf("mon"))
-        Mockito.verify(emailScheduler).scheduleDetailed(body, ctx, "SELECT 1", true)
+        Mockito.verify(emailScheduler).scheduleDetailed(body, "SELECT 1", true)
     }
 
     @Test
