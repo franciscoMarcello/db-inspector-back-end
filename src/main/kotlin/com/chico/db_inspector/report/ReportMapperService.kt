@@ -48,7 +48,8 @@ class ReportMapperService {
             secondSql = entity.secondSql,
             comparisonKey = entity.comparisonKey,
             draft = entity.draft,
-            openDraftVersion = openDraftVersion
+            openDraftVersion = openDraftVersion,
+            hasPdfTemplate = entity.jasperTemplate != null
         )
     }
 }

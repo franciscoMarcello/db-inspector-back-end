@@ -2,6 +2,7 @@ package com.chico.dbinspector.email
 
 import com.chico.dbinspector.config.DbInspectorProperties
 import com.fasterxml.jackson.databind.ObjectMapper
+import jakarta.mail.internet.InternetAddress
 import net.sf.jasperreports.engine.JasperCompileManager
 import net.sf.jasperreports.engine.JasperExportManager
 import net.sf.jasperreports.engine.JasperFillManager
@@ -14,13 +15,17 @@ import org.springframework.stereotype.Service
 import java.io.ByteArrayInputStream
 import java.math.BigDecimal
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class EmailSendResult(
     val previewRows: Int,
     val attachedXlsx: Boolean,
-    val sent: Boolean
+    val sent: Boolean,
+    val attachmentBytes: Long = 0,
+    val recipientsCount: Int = 0
 )
 
 data class EmailAttachment(
@@ -44,7 +49,10 @@ class EmailReportService(
     private val mapper: ObjectMapper
 ) {
     private val log = LoggerFactory.getLogger(EmailReportService::class.java)
-    private val emailRegex = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+    private val emailRegex = Regex(
+        "^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*" +
+            "@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,}$"
+    )
     private val subjectFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
     fun generateScheduledSqlPdf(
@@ -72,76 +80,41 @@ class EmailReportService(
             "    <field name=\"c$idx\" class=\"java.lang.String\"/>"
         }
         val headerCells = columns.mapIndexed { idx, name ->
-            val x = idx * colWidth
-            """
-            <staticText>
-                <reportElement x=\"$x\" y=\"0\" width=\"$colWidth\" height=\"20\" backcolor=\"#F3F4F6\" mode=\"Opaque\"/>
-                <textElement verticalAlignment=\"Middle\"><font size=\"10\" isBold=\"true\"/></textElement>
-                <text><![CDATA[$name]]></text>
-            </staticText>
-            """.trimIndent()
+            // Cabecalho como parametro de texto: o alias da coluna nunca entra no XML (CDATA, aspas, <, & quebrariam).
+            """<element kind="textField" x="${idx * colWidth}" y="0" width="$colWidth" height="20" backcolor="#F3F4F6" mode="Opaque" bold="true" fontSize="10" vTextAlign="Middle"><expression><![CDATA[${'$'}P{h$idx}]]></expression></element>"""
         }.joinToString("\n")
+        val declaredHeaderParams = columns.indices.joinToString("\n") { idx -> "    <parameter name=\"h$idx\" class=\"java.lang.String\"/>" }
         val detailCells = columns.indices.joinToString("\n") { idx ->
-            val x = idx * colWidth
-            """
-            <textField isStretchWithOverflow=\"true\">
-                <reportElement x=\"$x\" y=\"0\" width=\"$colWidth\" height=\"18\"/>
-                <textElement verticalAlignment=\"Middle\"><font size=\"9\"/></textElement>
-                <textFieldExpression><![CDATA[${'$'}F{c$idx}]]></textFieldExpression>
-            </textField>
-            """.trimIndent()
+            """<element kind="textField" x="${idx * colWidth}" y="0" width="$colWidth" height="18" fontSize="9" vTextAlign="Middle" textAdjust="StretchHeight"><expression><![CDATA[${'$'}F{c$idx}]]></expression></element>"""
         }
-
         val subtitleBand = resolvedSubtitle?.let {
-            """
-            <textField>
-                <reportElement x=\"0\" y=\"28\" width=\"555\" height=\"16\"/>
-                <textElement><font size=\"11\"/></textElement>
-                <textFieldExpression><![CDATA[${'$'}P{subtitle}]]></textFieldExpression>
-            </textField>
-            """.trimIndent()
+            """<element kind="textField" x="0" y="28" width="555" height="16" fontSize="11"><expression><![CDATA[${'$'}P{subtitle}]]></expression></element>"""
         } ?: ""
-
         val summaryBand = if (includeSummary) {
-            """
-            <textField>
-                <reportElement x=\"0\" y=\"46\" width=\"555\" height=\"14\"/>
-                <textElement><font size=\"10\"/></textElement>
-                <textFieldExpression><![CDATA[${'$'}P{summary}]]></textFieldExpression>
-            </textField>
-            """.trimIndent()
+            """<element kind="textField" x="0" y="46" width="555" height="14" fontSize="10"><expression><![CDATA[${'$'}P{summary}]]></expression></element>"""
         } else ""
 
+        // Sintaxe JRXML do JasperReports 7 (a antiga com namespace nao carrega).
         val jrxml = """
-            <?xml version=\"1.0\" encoding=\"UTF-8\"?>
-            <jasperReport xmlns=\"http://jasperreports.sourceforge.net/jasperreports\"
-                xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"
-                xsi:schemaLocation=\"http://jasperreports.sourceforge.net/jasperreports http://jasperreports.sourceforge.net/xsd/jasperreport.xsd\"
-                name=\"scheduled_sql\" pageWidth=\"595\" pageHeight=\"842\" columnWidth=\"555\"
-                leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">
-                <parameter name=\"title\" class=\"java.lang.String\"/>
-                <parameter name=\"subtitle\" class=\"java.lang.String\"/>
-                <parameter name=\"summary\" class=\"java.lang.String\"/>
+            <?xml version="1.0" encoding="UTF-8"?>
+            <jasperReport name="scheduled_sql" language="java" pageWidth="595" pageHeight="842" columnWidth="555"
+                leftMargin="20" rightMargin="20" topMargin="20" bottomMargin="20">
+                <parameter name="title" class="java.lang.String"/>
+                <parameter name="subtitle" class="java.lang.String"/>
+                <parameter name="summary" class="java.lang.String"/>
+            $declaredHeaderParams
             $declaredFields
-                <title>
-                    <band height=\"64\">
-                        <textField>
-                            <reportElement x=\"0\" y=\"0\" width=\"555\" height=\"26\"/>
-                            <textElement><font size=\"16\" isBold=\"true\"/></textElement>
-                            <textFieldExpression><![CDATA[${'$'}P{title}]]></textFieldExpression>
-                        </textField>
+                <title height="64">
+                    <element kind="textField" x="0" y="0" width="555" height="26" fontSize="16" bold="true"><expression><![CDATA[${'$'}P{title}]]></expression></element>
             $subtitleBand
             $summaryBand
-                    </band>
                 </title>
-                <columnHeader>
-                    <band height=\"20\">$headerCells</band>
-                </columnHeader>
+                <columnHeader height="20">$headerCells</columnHeader>
                 <detail>
-                    <band height=\"18\">$detailCells</band>
+                    <band height="18">$detailCells</band>
                 </detail>
             </jasperReport>
-        """.trimIndent()
+        """.trimIndent().trim() // a declaracao <?xml precisa ficar no inicio, sem espaco
 
         val report = ByteArrayInputStream(jrxml.toByteArray(StandardCharsets.UTF_8)).use { input ->
             JasperCompileManager.compileReport(input)
@@ -150,7 +123,7 @@ class EmailReportService(
             "title" to resolvedTitle,
             "subtitle" to (resolvedSubtitle ?: ""),
             "summary" to summaryText
-        )
+        ) + columns.mapIndexed { idx, name -> "h$idx" to name }
         val print = JasperFillManager.fillReport(report, params, JRMapCollectionDataSource(rows))
         return JasperExportManager.exportReportToPdf(print)
     }
@@ -163,9 +136,9 @@ class EmailReportService(
         scheduleId: String? = null,
         comparisonDetail: ComparisonEmailDetail? = null
     ): EmailSendResult {
-        val to = parseEmails(request.to)
-        val cc = parseEmails(request.cc)
-        require(to.isNotEmpty()) { "Campo 'to' sem emails válidos" }
+        val to = parseRecipients(request.to, "to")
+        val cc = parseRecipients(request.cc, "cc")
+        require(to.isNotEmpty()) { "Campo 'to' sem emails validos" }
         if (!hasDataRows(queryResult)) {
             log.info("Email report skipped to={}, cc={} reason=no_data_rows", to, cc)
             return EmailSendResult(
@@ -191,11 +164,11 @@ class EmailReportService(
             EmailReportFormatter.buildHtmlPreview(tabular, properties.schedule.previewLimit, prettyJson)
         }
         val html = buildHtmlWithMessage(renderedMessage, htmlBody)
-        val xlsxBytes = tabular?.let { EmailReportFormatter.buildXlsx(it, properties.schedule.attachmentRowLimit) }
+        val xlsxBytes = if (attachTabularXlsx) tabular?.let { EmailReportFormatter.buildXlsx(it, properties.schedule.attachmentRowLimit) } else null
 
-        val attachXlsx = attachTabularXlsx && xlsxBytes != null && xlsxBytes.size <= properties.schedule.attachmentSizeLimitBytes
+        val attachXlsx = xlsxBytes != null
         val attachments = mutableListOf<EmailAttachment>()
-        if (attachXlsx && xlsxBytes != null) {
+        if (xlsxBytes != null) {
             attachments += EmailAttachment(
                 filename = "report.xlsx",
                 contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -203,6 +176,10 @@ class EmailReportService(
             )
         }
         attachments += extraAttachments
+        val attachmentBytes = attachments.sumOf { it.bytes.size.toLong() }
+        if (attachmentBytes > properties.schedule.attachmentSizeLimitBytes) {
+            throw AttachmentLimitException("Anexos acima do limite (${properties.schedule.attachmentSizeLimitBytes / 1024} KB)")
+        }
 
         val hasAttachment = attachments.isNotEmpty()
         val subject = request.subject?.takeIf { it.isNotBlank() }
@@ -233,13 +210,30 @@ class EmailReportService(
         return EmailSendResult(
             previewRows = previewRows,
             attachedXlsx = attachXlsx,
-            sent = true
+            sent = true,
+            attachmentBytes = attachmentBytes,
+            recipientsCount = to.size + cc.size
         )
     }
 
+    /** Aviso curto ao dono do agendamento; sem dados do relatorio. */
+    fun sendFailureNotice(owner: String, scheduleId: String, fireTime: Instant, error: String) {
+        val to = parseRecipients(owner, "to")
+        val mimeMessage = mailSender.createMimeMessage()
+        val helper = MimeMessageHelper(mimeMessage, false, "UTF-8")
+        helper.setFrom(properties.mail.from)
+        helper.setTo(to.toTypedArray())
+        helper.setSubject("Falha no agendamento $scheduleId")
+        helper.setText(
+            "O agendamento $scheduleId nao foi enviado.\nHorario: ${fireTime.atZone(ZoneId.systemDefault()).format(subjectFmt)}\nMotivo: $error",
+            false
+        )
+        mailSender.send(mimeMessage)
+    }
+
     fun sendTestEmail(request: EmailTestRequest) {
-        val to = parseEmails(request.to)
-        val cc = parseEmails(request.cc)
+        val to = parseRecipients(request.to, "to")
+        val cc = parseRecipients(request.cc, "cc")
         require(to.isNotEmpty()) { "Campo 'to' sem emails validos" }
 
         val subject = request.subject?.takeIf { it.isNotBlank() }
@@ -258,13 +252,31 @@ class EmailReportService(
         log.info("Test email sent to={}, cc={}", to, cc)
     }
 
-    private fun parseEmails(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return raw.split(",", ";")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filter { emailRegex.matches(it) }
+    /**
+     * Regra unica de destinatarios (HTTP, /send, MCP e job): 'to' exige ao menos um; item vazio, sintaxe
+     * invalida ou dominio fora da lista viram 400. Nunca descarta em silencio.
+     */
+    fun parseRecipients(raw: String?, field: String): List<String> {
+        if (raw.isNullOrBlank()) {
+            require(field != "to") { "Informe ao menos um destinatario em 'to'" }
+            return emptyList()
+        }
+        val allowed = properties.mail.allowedRecipientDomains.map { it.trim().lowercase().removePrefix("@") }.filter { it.isNotEmpty() }
+        val items = raw.split(",", ";").map { it.trim() }
+        require(items.none { it.isEmpty() }) { "Lista de destinatarios com item vazio em '$field'" }
+        return items.map { email ->
+            require(isValidMailbox(email)) { "E-mail invalido em '$field': $email" }
+            val domain = email.substringAfterLast('@').lowercase()
+            require(allowed.any { domain == it || domain.endsWith(".$it") }) {
+                "Destinatario fora dos dominios permitidos em '$field': $email (permitidos: ${allowed.joinToString(", ")})"
+            }
+            email
+        }
     }
+
+    private fun isValidMailbox(email: String): Boolean =
+        email.length <= 254 && emailRegex.matches(email) &&
+            runCatching { InternetAddress(email, true).validate() }.isSuccess
 
     private fun hasDataRows(queryResult: Map<String, Any?>): Boolean {
         val data = queryResult["data"] as? List<*> ?: return false

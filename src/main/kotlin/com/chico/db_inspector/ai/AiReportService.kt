@@ -71,7 +71,7 @@ class AiReportService(
     fun template(id: UUID): AiTemplateDetail =
         templateService.get(id).let { AiTemplateDetail(it.id, it.name, it.description, it.jrxml) }
 
-    fun reports(): List<AiReportSummary> = reportService.list().filterNot { it.archived }.map { report ->
+    fun reports(): List<AiReportSummary> = reportService.list().map { report ->
         AiReportSummary(
             id = report.id,
             nome = report.name,
@@ -80,6 +80,9 @@ class AiReportService(
             rascunho = report.draft,
             rascunhoAberto = report.openDraftVersion,
             templateId = report.jasperTemplate?.id,
+            publicado = !report.draft,
+            arquivado = report.archived,
+            temTemplatePdf = report.hasPdfTemplate,
             variaveis = report.variables.map { it.key },
             atualizadoEm = report.updatedAt
         )

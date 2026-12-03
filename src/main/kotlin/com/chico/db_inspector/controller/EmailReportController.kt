@@ -28,15 +28,10 @@ class EmailReportController(
         ctx: UpstreamContext
     ): ResponseEntity<Any> {
         val query = body.sql.trim()
-        require(query.isNotEmpty()) { "SQL nao pode ser vazia" }
-        ReadOnlySqlValidator.requireReadOnly(query)
-
-        val wantsSchedule = !body.time.isNullOrBlank() || !body.days.isNullOrEmpty()
+        // Mesmas regras do POST /schedules: o agendador valida fonte, frequencia, destinatarios e relatorio.
+        val wantsSchedule = !body.time.isNullOrBlank() || !body.days.isNullOrEmpty() || !body.frequency.isNullOrBlank()
         if (wantsSchedule) {
-            require(!body.time.isNullOrBlank() && !body.days.isNullOrEmpty()) {
-                "Para agendar informe 'time' (HH:mm) e pelo menos um dia em 'days'"
-            }
-            val scheduled = scheduler.schedule(body, ctx, query)
+            val scheduled = scheduler.schedule(body, query)
             return ResponseEntity.ok(
                 mapOf(
                     "status" to "scheduled",
@@ -47,6 +42,11 @@ class EmailReportController(
             )
         }
 
+        require(body.source.isNullOrBlank() || body.source.equals("SQL", ignoreCase = true)) {
+            "Envio imediato so esta disponivel para a fonte SQL"
+        }
+        require(query.isNotEmpty()) { "SQL nao pode ser vazia" }
+        ReadOnlySqlValidator.requireReadOnly(query)
         val sendResult = scheduler.sendNow(body, ctx, query)
         return ResponseEntity.ok(
             mapOf(

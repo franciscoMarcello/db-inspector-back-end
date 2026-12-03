@@ -24,7 +24,8 @@ class ReportController(
 ) {
     @GetMapping
     @PreAuthorize("hasAuthority('REPORT_READ')")
-    fun list(): List<ReportResponse> = reportService.list()
+    fun list(@RequestParam(defaultValue = "false") schedulable: Boolean): List<ReportResponse> =
+        reportService.list(schedulable)
 
     @PostMapping
     @PreAuthorize("hasAuthority('REPORT_WRITE')")

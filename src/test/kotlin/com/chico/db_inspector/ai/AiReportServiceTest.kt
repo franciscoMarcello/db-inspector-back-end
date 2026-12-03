@@ -28,6 +28,7 @@ import java.time.Duration
 
 class AiReportServiceTest {
 
+    private val reportServiceMock = Mockito.mock(ReportService::class.java)
     private val sqlExecClient = Mockito.mock(SqlExecClient::class.java)
     private val versionService = Mockito.mock(ReportVersionService::class.java)
     private val hana = Mockito.mock(HanaQueryService::class.java)
@@ -35,7 +36,7 @@ class AiReportServiceTest {
     private val properties = DbInspectorProperties()
     private val guard = AiSqlGuard(sqlExecClient, properties, jacksonObjectMapper())
     private val service = AiReportService(
-        reportService = Mockito.mock(ReportService::class.java),
+        reportService = reportServiceMock,
         versionService = versionService,
         folderService = Mockito.mock(ReportFolderService::class.java),
         templateService = Mockito.mock(ReportJasperTemplateService::class.java),
@@ -303,4 +304,24 @@ class AiReportServiceTest {
         }
     }
 
+
+    @Test
+    fun `listar relatorios expoe publicado, arquivado e template de PDF`() {
+        fun item(id: String, draft: Boolean, archived: Boolean, pdf: Boolean) = com.chico.dbinspector.report.ReportResponse(
+            id = id, name = id, templateName = "", sql = "select 1", description = null, archived = archived, folder = null,
+            jasperTemplate = null, variables = emptyList(), createdAt = 0, updatedAt = 0, draft = draft, hasPdfTemplate = pdf
+        )
+        Mockito.`when`(reportServiceMock.list()).thenReturn(
+            listOf(item("a", draft = false, archived = false, pdf = true), item("b", draft = true, archived = true, pdf = false))
+        )
+
+        val result = service.reports().associateBy { it.id }
+
+        assertEquals(true, result.getValue("a").publicado)
+        assertEquals(false, result.getValue("a").arquivado)
+        assertEquals(true, result.getValue("a").temTemplatePdf)
+        assertEquals(false, result.getValue("b").publicado)
+        assertEquals(true, result.getValue("b").arquivado)
+        assertEquals(false, result.getValue("b").temTemplatePdf)
+    }
 }

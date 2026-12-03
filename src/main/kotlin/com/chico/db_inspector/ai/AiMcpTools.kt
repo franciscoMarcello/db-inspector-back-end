@@ -93,7 +93,7 @@ class AiMcpTools(
         tool("obter_template", "Template Jasper com o JRXML, para reaproveitar.", ID_ARG, readOnly = true, authority = "TEMPLATE_READ") { _, args ->
             json(reportService.template(uuid(args, "id")))
         },
-        tool("listar_relatorios", "Relatorios existentes, com pasta, variaveis e rascunho aberto.", NO_ARGS, readOnly = true, authority = "REPORT_READ") { _, _ ->
+        tool("listar_relatorios", "Relatorios existentes, com pasta, variaveis, rascunho aberto e as marcas publicado, arquivado e temTemplatePdf.", NO_ARGS, readOnly = true, authority = "REPORT_READ") { _, _ ->
             json(reportService.reports())
         },
         tool(
@@ -167,15 +167,20 @@ class AiMcpTools(
             "criar_agendamento",
             "Cria um agendamento de e-mail como RASCUNHO (pausado): nada e enviado ate uma pessoa ativar em " +
                 "Agendamentos. Mesmos campos da tela. O `sql` passa pelo mesmo validador do `consultar` (sem :parametros). " +
-                "Para anexar o PDF de um relatorio, ele precisa estar publicado (attachPdf, reportId).",
-            """{"type":"object","required":["sql","to","time","days"],"properties":{
-                "sql":{"type":"string","description":"SELECT PostgreSQL sem parametros; o resultado vai no corpo/planilha"},
+                "Fonte `source`=SQL (padrao, usa `sql`) ou REPORT (relatorio publicado em `reportId`, com `reportParams`). " +
+                "attachPdf e attachXlsx sao independentes; PDF de REPORT exige relatorio com template de PDF. Use listar_relatorios: so agende relatorios publicado=true, arquivado=false (e temTemplatePdf=true para PDF). Exige tambem a permissao REPORT_RUN.",
+            """{"type":"object","required":["to","time"],"properties":{
+                "source":{"type":"string","enum":["SQL","REPORT"],"description":"padrao SQL"},
+                "sql":{"type":"string","description":"fonte SQL: SELECT PostgreSQL sem parametros; o resultado vai no corpo/planilha"},
+                "reportParams":{"type":"object","additionalProperties":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"description":"fonte REPORT: variavel -> texto ou lista de textos (lista so para variavel multipla; virgula faz parte do valor); datas aceitam @hoje, @ontem, @inicio_mes, @fim_mes, @inicio_mes_anterior, @fim_mes_anterior, @inicio_semana_anterior, @fim_semana_anterior"},
+                "frequency":{"type":"string","enum":["DAILY","WEEKLY","MONTHLY"],"description":"padrao WEEKLY (usa days)"},
+                "monthDay":{"type":"integer","minimum":1,"maximum":28,"description":"dia do mes para MONTHLY"},
                 "to":{"type":"string","description":"e-mails separados por virgula"},"cc":{"type":"string"},
                 "subject":{"type":"string"},"message":{"type":"string"},
                 "time":{"type":"string","description":"HH:mm, fuso do servidor"},
-                "days":{"type":"array","items":{"type":"string","enum":["mon","tue","wed","thu","fri","sat","sun"]}},
+                "days":{"type":"array","items":{"type":"string","enum":["mon","tue","wed","thu","fri","sat","sun"]},"description":"obrigatorio em WEEKLY"},
                 "attachXlsx":{"type":"boolean"},"attachPdf":{"type":"boolean"},
-                "pdfMode":{"type":"string","enum":["report","scheduled_sql"]},"reportId":{"type":"string"},
+                "reportId":{"type":"string","description":"fonte REPORT: id do relatorio publicado"},
                 "pdfTitle":{"type":"string"},"pdfSubtitle":{"type":"string"},
                 "compareWithSap":{"type":"boolean"},"secondSql":{"type":"string","description":"SELECT no SAP HANA"},
                 "comparisonKey":{"type":"string"},"comparisonTitle":{"type":"string"},"comparisonNote":{"type":"string"},
@@ -184,10 +189,13 @@ class AiMcpTools(
         ) { _, args ->
             val body = convert(args, EmailReportRequest::class.java)
             val sql = body.sql.trim().removeSuffix(";").trim()
-            val ctx = upstream.create()
             // Schemas e colunas liberados para IA; custo fica para quem ativar.
-            guard.check(sql, ctx, ignoreCost = true)
-            json(emailScheduler.scheduleDetailed(body.copy(sql = sql), ctx, sql, paused = true))
+            if (body.source?.trim().equals("REPORT", ignoreCase = true)) {
+                json(emailScheduler.scheduleDetailed(body.copy(sql = ""), "", paused = true))
+            } else {
+                guard.check(sql, upstream.create(), ignoreCost = true)
+                json(emailScheduler.scheduleDetailed(body.copy(sql = sql), sql, paused = true))
+            }
         },
         tool("consultar_liberacao", "Situacao de um pedido de liberacao.", ID_ARG, readOnly = true) { _, args ->
             json(approvalService.getForToken(uuid(args, "id")))

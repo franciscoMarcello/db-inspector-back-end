@@ -1,33 +1,45 @@
 package com.chico.dbinspector.email
 
-import com.chico.dbinspector.report.ReportRunRequest
+import com.chico.dbinspector.auth.AppUserRepository
 import com.chico.dbinspector.report.ReportService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.service.HanaQueryService
 import com.chico.dbinspector.util.ReadOnlySqlValidator
-import com.chico.dbinspector.web.UpstreamContext
+import com.chico.dbinspector.web.UpstreamContextFactory
+import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.quartz.DisallowConcurrentExecution
 import org.quartz.Job
 import org.quartz.JobExecutionContext
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
+import java.time.Instant
 import java.util.UUID
 
+@DisallowConcurrentExecution
 @Component
 class EmailReportJob(
     private val sqlExecClient: SqlExecClient,
     private val emailService: EmailReportService,
     private val comparisonService: EmailComparisonService,
     private val hanaQueryService: HanaQueryService,
-    private val reportService: ReportService
+    private val reportService: ReportService,
+    private val upstreamContextFactory: UpstreamContextFactory,
+    private val executionService: EmailScheduleExecutionService,
+    private val cronService: EmailScheduleCronService,
+    private val mapper: ObjectMapper,
+    private val userRepository: AppUserRepository
 ) : Job {
     private val log = LoggerFactory.getLogger(EmailReportJob::class.java)
 
     override fun execute(context: JobExecutionContext) {
         val data = context.mergedJobDataMap
 
-        val endpointUrl = data.getString("endpointUrl")
-        val bearer = data.getString("bearer")
-        val sql = data.getString("sql")
+        val sql = data.getString("sql") ?: ""
+        val source = data.getString("source")?.takeIf { it.isNotBlank() } ?: "SQL"
+        val reportParams = data.getString("reportParams")?.takeIf { it.isNotBlank() }
+            ?.let { mapper.readValue(it, object : TypeReference<Map<String, Any>>() {}) } ?: emptyMap()
+        val createdBy = data.getString("createdBy")?.takeIf { it.isNotBlank() }
         val to = data.getString("to")
         val cc = data.getString("cc")
         val subject = data.getString("subject")
@@ -57,40 +69,82 @@ class EmailReportJob(
         val sendOnlyIfDifferent = if (data.containsKey("sendOnlyIfDifferent")) data.getBooleanValue("sendOnlyIfDifferent") else true
         val days = data.getString("days")?.split(",") ?: emptyList()
         val time = data.getString("time")
-        val ctx = UpstreamContext(endpointUrl = endpointUrl, bearer = bearer)
+        val scheduleId = context.jobDetail.key.name
+        val fireTime = (context.scheduledFireTime ?: context.fireTime).toInstant()
+        val triggeredBy = data.getString("triggeredBy") ?: "SCHEDULE"
+        val ownerId = data.getString("createdById")?.takeIf { it.isNotBlank() }
+        val execution = try {
+            executionService.start(scheduleId, fireTime, triggeredBy, ownerId, createdBy)
+        } catch (ex: Exception) {
+            // Nao da para reservar o horario: aborta sem enviar (enviar sem registro permitiria duplicar).
+            log.error("Quartz job aborted scheduleId={} fireTime={} reason=reservation_failed errorClass={}", scheduleId, fireTime, ex.javaClass.simpleName)
+            return
+        }
+        if (execution == null) {
+            log.warn("Quartz job skipped scheduleId={} fireTime={} reason=duplicate_execution", scheduleId, fireTime)
+            return
+        }
 
+        val sendResult: EmailSendResult?
         try {
-            ReadOnlySqlValidator.requireReadOnly(sql)
-            val result = sqlExecClient.exec(endpointUrl = endpointUrl, bearer = bearer, query = sql, asDict = asDict, withDescription = withDescription)
+            // Revalida no envio: o 'to'/'cc' guardado pode ter sido gravado antes da regra de dominios.
+            stage(ScheduleMessages.RECIPIENT) {
+                emailService.parseRecipients(to, "to")
+                emailService.parseRecipients(cc, "cc")
+            }
+            if (source == "SQL" && attachPdf && pdfMode == "report" && reportId != null) {
+                throw ScheduleFailure(ScheduleMessages.LEGACY_REPORT_PDF)
+            }
+            val ctx = stage(ScheduleMessages.QUERY) { upstreamContextFactory.create() }
             val extraAttachments = mutableListOf<EmailAttachment>()
-            var payloadForEmail = result
             var comparisonDetail: ComparisonEmailDetail? = null
-
-            if (attachPdf) {
-                val pdfBytes = if (pdfMode == "scheduled_sql") {
-                    emailService.generateScheduledSqlPdf(
-                        title = pdfTitle,
-                        subtitle = pdfSubtitle,
-                        includeSummary = pdfIncludeSummary,
-                        maxRows = pdfMaxRows,
-                        queryResult = result
-                    )
-                } else {
-                    require(reportId != null) { "Para anexar PDF com mode=report, informe reportId" }
-                    reportService.generatePdf(reportId, ctx, ReportRunRequest())
+            val result: Map<String, Any?>
+            if (source == "REPORT") {
+                val id = stage(ScheduleMessages.NOT_FOUND) { requireNotNull(reportId) }
+                val params = stage(ScheduleMessages.INVALID_PARAM) {
+                    cronService.resolveParams(reportParams, fireTime.atZone(cronService.scheduleZone))
                 }
-                extraAttachments += EmailAttachment(
-                    filename = if (pdfMode == "scheduled_sql") "agendamento-sql.pdf" else "report-$reportId.pdf",
-                    contentType = "application/pdf",
-                    bytes = pdfBytes
-                )
+                val snapshot = stage(ScheduleMessages.QUERY) { reportService.loadScheduled(id, attachPdf) }
+                val run = stage(ScheduleMessages.QUERY) { reportService.runScheduled(snapshot, ctx, params, withPdf = attachPdf) }
+                result = mapOf("data" to run.execution.allRows)
+                run.pdf?.let {
+                    extraAttachments += EmailAttachment("report-$id.pdf", "application/pdf", it)
+                }
+            } else {
+                result = stage(ScheduleMessages.QUERY) {
+                    ReadOnlySqlValidator.requireReadOnly(sql)
+                    sqlExecClient.exec(endpointUrl = ctx.endpointUrl, bearer = ctx.bearer, query = sql, asDict = asDict, withDescription = withDescription)
+                }
+                if (attachPdf && hasRows(result)) {
+                    extraAttachments += EmailAttachment(
+                        filename = "agendamento-sql.pdf",
+                        contentType = "application/pdf",
+                        bytes = stage(ScheduleMessages.PDF) {
+                            emailService.generateScheduledSqlPdf(
+                                title = pdfTitle,
+                                subtitle = pdfSubtitle,
+                                includeSummary = pdfIncludeSummary,
+                                maxRows = pdfMaxRows,
+                                queryResult = result
+                            )
+                        }
+                    )
+                }
+            }
+            var payloadForEmail = result
+            if (!compareWithSap && !hasRows(result)) {
+                safeFinish(execution, ExecutionStatus.SKIPPED, scheduleId)
+                log.info("Quartz job skipped scheduleId={} reason=no_data", scheduleId)
+                return
             }
 
             if (compareWithSap) {
-                require(!secondSql.isNullOrBlank()) { "Para comparar com SAP, informe secondSql" }
-                ReadOnlySqlValidator.requireReadOnly(secondSql)
+                // comparacao SAP (somente fonte SQL)
+                val secondQuery = stage(ScheduleMessages.QUERY) {
+                    requireNotNull(secondSql).also { ReadOnlySqlValidator.requireReadOnly(it) }
+                }
                 val sourceRows = (result["data"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
-                val hanaResult = hanaQueryService.exec(secondSql)
+                val hanaResult = stage(ScheduleMessages.QUERY) { hanaQueryService.exec(secondQuery) }
                 val comparison = comparisonService.compareRows(
                     sourceRows = sourceRows,
                     source2Rows = hanaResult.rows,
@@ -103,7 +157,8 @@ class EmailReportJob(
                     )
                 )
                 if (sendOnlyIfDifferent && !comparison.hasDifference) {
-                    log.info("Quartz job skipped scheduleId={} reason=no_difference", context.jobDetail.key.name)
+                    safeFinish(execution, ExecutionStatus.SKIPPED, scheduleId)
+                    log.info("Quartz job skipped scheduleId={} reason=no_difference", scheduleId)
                     return
                 }
 
@@ -125,11 +180,13 @@ class EmailReportJob(
                     groups = comparisonDetail?.groups ?: emptyList(),
                     maxRowsPerSheet = 50_000
                 )
-                extraAttachments += EmailAttachment(
-                    filename = "comparacao-agromobi-sap.xlsx",
-                    contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    bytes = comparisonWorkbook
-                )
+                if (attachXlsx) {
+                    extraAttachments += EmailAttachment(
+                        filename = "comparacao-agromobi-sap.xlsx",
+                        contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        bytes = comparisonWorkbook
+                    )
+                }
 
                 payloadForEmail = mapOf(
                     "data" to listOf(
@@ -144,7 +201,8 @@ class EmailReportJob(
                 )
             }
 
-            val sendResult = emailService.sendReport(
+            sendResult = sendStage {
+                emailService.sendReport(
                 EmailReportRequest(
                     sql = sql,
                     to = to,
@@ -178,21 +236,93 @@ class EmailReportJob(
                     days = days
                 ),
                 payloadForEmail,
-                if (attachXlsx) extraAttachments else emptyList(),
+                extraAttachments,
                 attachTabularXlsx = attachXlsx && !compareWithSap,
-                scheduleId = context.jobDetail.key.name,
+                scheduleId = scheduleId,
                 comparisonDetail = comparisonDetail
             )
-            log.info(
-                "Quartz job executed scheduleId={} sent={} previewRows={} attachedXlsx={}",
-                context.jobDetail.key.name,
-                sendResult.sent,
-                sendResult.previewRows,
-                sendResult.attachedXlsx
-            )
+            }
         } catch (ex: Exception) {
-            log.error("Quartz job failed scheduleId={}", context.jobDetail.key.name, ex)
+            val reason = (ex as? ScheduleFailure)?.message ?: ScheduleMessages.GENERIC
+            // Sem a mensagem da excecao: ela pode trazer SQL, corpo do upstream ou dados.
+            log.error(
+                "Quartz job failed scheduleId={} fireTime={} reason={} errorClass={}",
+                scheduleId, fireTime, reason, (ex.cause ?: ex).javaClass.simpleName
+            )
+            safeFinish(execution, ExecutionStatus.FAILED, scheduleId, error = reason)
+            notifyOwner(ownerId, scheduleId, fireTime, reason)
+            return
+        }
+
+        // O e-mail ja saiu: falha ao gravar o resultado nao vira FAILED nem aviso de "nao enviado".
+        safeFinish(
+            execution,
+            if (sendResult?.sent == true) ExecutionStatus.SENT else ExecutionStatus.SKIPPED,
+            scheduleId,
+            attachmentBytes = sendResult?.attachmentBytes,
+            recipientsCount = sendResult?.recipientsCount
+        )
+        log.info(
+            "Quartz job executed scheduleId={} sent={} previewRows={} attachedXlsx={}",
+            scheduleId,
+            sendResult?.sent,
+            sendResult?.previewRows,
+            sendResult?.attachedXlsx
+        )
+    }
+
+    private fun safeFinish(
+        execution: EmailScheduleExecutionEntity,
+        status: ExecutionStatus,
+        scheduleId: String,
+        error: String? = null,
+        attachmentBytes: Long? = null,
+        recipientsCount: Int? = null
+    ) {
+        try {
+            executionService.finish(execution, status, error, attachmentBytes, recipientsCount)
+        } catch (ex: Exception) {
+            log.error("Quartz job result not persisted scheduleId={} status={} errorClass={}", scheduleId, status, ex.javaClass.simpleName)
+        }
+    }
+
+    private inline fun <T> stage(message: String, block: () -> T): T =
+        try {
+            block()
+        } catch (ex: ScheduleFailure) {
             throw ex
+        } catch (ex: Exception) {
+            throw ScheduleFailure(message, ex)
+        }
+
+    private inline fun <T> sendStage(block: () -> T): T =
+        try {
+            block()
+        } catch (ex: ScheduleFailure) {
+            throw ex
+        } catch (ex: AttachmentLimitException) {
+            throw ScheduleFailure(ScheduleMessages.SIZE_LIMIT, ex)
+        } catch (ex: Exception) {
+            throw ScheduleFailure(ScheduleMessages.MAIL, ex)
+        }
+
+    private fun hasRows(result: Map<String, Any?>): Boolean = (result["data"] as? List<*>)?.isNotEmpty() == true
+
+    /**
+     * Sem retry automatico: a falha fica registrada e o dono e' avisado, sem dados do relatorio. O e-mail do dono
+     * e' o atual (busca pelo UUID no envio); sem usuario, inativo ou sem e-mail, nao avisa e loga so o agendamento.
+     */
+    private fun notifyOwner(ownerId: String?, scheduleId: String, fireTime: Instant, reason: String) {
+        try {
+            val user = ownerId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                ?.let { userRepository.findById(it).orElse(null) }
+            if (user == null || !user.active || user.email.isBlank()) {
+                log.warn("Quartz job failure owner unavailable scheduleId={}", scheduleId)
+                return
+            }
+            emailService.sendFailureNotice(user.email, scheduleId, fireTime, reason)
+        } catch (ex: Exception) {
+            log.warn("Failed to notify owner scheduleId={} errorClass={}", scheduleId, ex.javaClass.simpleName)
         }
     }
 

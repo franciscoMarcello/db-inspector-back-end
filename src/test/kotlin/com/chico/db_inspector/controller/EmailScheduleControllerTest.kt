@@ -4,6 +4,8 @@ import com.chico.dbinspector.email.ComparisonGroupSummary
 import com.chico.dbinspector.email.ComparisonPreviewRequest
 import com.chico.dbinspector.email.ComparisonPreviewResponse
 import com.chico.dbinspector.email.EmailReportScheduler
+import com.chico.dbinspector.email.EmailScheduleExecutionPage
+import com.chico.dbinspector.email.EmailScheduleExecutionResponse
 import com.chico.dbinspector.web.UpstreamContext
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.junit.jupiter.api.Test
@@ -12,6 +14,7 @@ import org.springframework.core.MethodParameter
 import org.springframework.http.MediaType
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
@@ -50,6 +53,23 @@ class EmailScheduleControllerTest {
             .andExpect(jsonPath("$.groups[0].group").value("agricola.operacao"))
 
         Mockito.verify(scheduler).previewComparison(body, CTX)
+    }
+
+    @Test
+    fun `executions deve devolver a pagina do historico`() {
+        val item = EmailScheduleExecutionResponse(
+            id = "e1", scheduleId = "abc-123", fireTime = "2026-12-01T12:00:00Z", status = "FAILED",
+            error = "Anexos acima do limite", attachmentBytes = null, recipientsCount = null,
+            startedAt = "2026-12-01T12:00:00Z", finishedAt = "2026-12-01T12:00:01Z", triggeredBy = "SCHEDULE"
+        )
+        Mockito.`when`(scheduler.executions("abc-123", 1, 5)).thenReturn(EmailScheduleExecutionPage(listOf(item), 1, 5, 6))
+
+        mockMvc.perform(get("/api/db/email/schedules/abc-123/executions?page=1&size=5"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.total").value(6))
+            .andExpect(jsonPath("$.page").value(1))
+            .andExpect(jsonPath("$.items[0].status").value("FAILED"))
+            .andExpect(jsonPath("$.items[0].error").value("Anexos acima do limite"))
     }
 
     @Test

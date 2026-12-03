@@ -103,7 +103,9 @@ data class DbInspectorProperties(
 
     data class MailProperties(
         var from: String = "no-reply@dbinspector.local",
-        var passwordResetUrl: String = ""
+        var passwordResetUrl: String = "",
+        /** Dominios (e subdominios) aceitos em to/cc dos envios e agendamentos. */
+        var allowedRecipientDomains: List<String> = listOf("gruporovema.com.br")
     )
 
     data class ScheduleProperties(
