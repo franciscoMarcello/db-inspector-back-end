@@ -97,7 +97,7 @@ class AdminUserServiceTest {
         val user = AppUserEntity(
             id = userId,
             email = "user@test.com",
-            passwordHash = passwordEncoder.encode("senha-antiga"),
+            passwordHash = passwordEncoder.encode("senha-antiga")!!,
             active = true,
             createdAt = Instant.now(),
             updatedAt = Instant.now()

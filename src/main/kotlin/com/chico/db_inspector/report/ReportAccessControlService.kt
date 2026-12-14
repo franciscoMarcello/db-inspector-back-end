@@ -184,7 +184,7 @@ class ReportAccessControlService(
 
         val roles = authentication.authorities
             .asSequence()
-            .map { it.authority }
+            .mapNotNull { it.authority }
             .filter { it.startsWith("ROLE_") }
             .map { it.removePrefix("ROLE_").uppercase() }
             .toSet()

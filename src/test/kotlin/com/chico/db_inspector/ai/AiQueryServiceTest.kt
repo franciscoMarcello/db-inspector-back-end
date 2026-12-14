@@ -6,7 +6,7 @@ import com.chico.dbinspector.config.DbInspectorProperties
 import com.chico.dbinspector.service.HanaQueryService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -32,7 +32,7 @@ class AiQueryServiceTest {
         ai.queryMaxRows = 2
         ai.queriesPerMinute = 3
     }
-    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonObjectMapper())
+    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonMapperBuilder().build())
     private val service = AiQueryService(guard, AiQueryLimiter(properties), approvals, sqlExecClient, auditService, properties, hana)
     private val ctx = UpstreamContext("https://api.example.com/sql/exec/", "Bearer x")
     private val tokenId = UUID.randomUUID()
@@ -172,8 +172,58 @@ class AiQueryServiceTest {
         Mockito.verifyNoInteractions(hana)
     }
 
+    private fun explainReturns(queryPlan: Any?, rows: List<Any?> = listOf(mapOf("QUERY PLAN" to queryPlan))) {
+        Mockito.`when`(sqlExecClient.execWithTimeout(anyString(), anyString(), Mockito.startsWith("EXPLAIN") ?: "", anyDuration()))
+            .thenAnswer { inv ->
+                executed += inv.getArgument<String>(2)
+                mapOf("data" to rows)
+            }
+    }
+
+    private fun assertBlockedBeforeExecution(sql: String = "SELECT status FROM agricola.colheita") {
+        val fresh = AiQueryService(guard, AiQueryLimiter(properties), approvals, sqlExecClient, auditService, properties, hana)
+        val ex = assertThrows<AiValidationException> { fresh.query(AiQueryRequest(sql), ctx) }
+        assertEquals("plano_invalido", ex.problems.first().regra)
+        assertTrue(executed.none { it.contains("ai_consulta") }, "a consulta nao pode executar sem plano valido")
+    }
+
+    @Test
+    fun `plano com conteudo apos o JSON bloqueia antes de executar`() {
+        explainReturns("""[{"Plan":{"Node Type":"Seq Scan","Total Cost":1.0,"Schema":"agricola","Relation Name":"colheita"}}] lixo""")
+        assertBlockedBeforeExecution()
+    }
+
+    @Test
+    fun `plano malformado, vazio ou sem Plan bloqueia antes de executar`() {
+        val plan = """"Node Type":"Seq Scan","Schema":"agricola","Relation Name":"colheita""""
+        val incomplete = listOf(
+            """[{"Plan":{}}]""",
+            """[{"Plan":{$plan}}]""",
+            """[{"Plan":{"Node Type":"Seq Scan","Total Cost":"abc"}}]""",
+            """[{"Plan":{"Node Type":"Limit","Total Cost":1.0,"Plans":[{"Node Type":"Seq Scan"}]}}]""",
+            """[{"Plan":{"Node Type":"Limit","Total Cost":1.0,"Plans":["x"]}}]""",
+            """[{"Plan":{"Node Type":"Limit","Total Cost":1.0,"Plans":null}}]""",
+            """[{"Plan":{"Node Type":"Limit","Total Cost":1.0,"Plans":{}}}]"""
+        )
+        for (bad in listOf<Any?>("nao e json", "{}", "[]", "[{\"x\":1}]", null) + incomplete) {
+            executed.clear()
+            explainReturns(bad)
+            assertBlockedBeforeExecution()
+        }
+        executed.clear()
+        explainReturns(null, rows = emptyList())
+        assertBlockedBeforeExecution()
+    }
+
+    @Test
+    fun `plano valido como texto JSON ou como lista continua passando`() {
+        explainReturns("""[{"Plan":{"Node Type":"Seq Scan","Total Cost":1.0,"Schema":"agricola","Relation Name":"colheita"}}]""")
+        service.query(AiQueryRequest("SELECT status FROM agricola.colheita"), ctx)
+        assertTrue(executed.any { it.contains("ai_consulta") })
+    }
+
     private fun plan(cost: Double) = listOf(
-        mapOf("Plan" to mapOf("Total Cost" to cost, "Schema" to "agricola", "Relation Name" to "colheita"))
+        mapOf("Plan" to mapOf("Node Type" to "Seq Scan", "Total Cost" to cost, "Schema" to "agricola", "Relation Name" to "colheita"))
     )
 
     private fun anyString(): String {

@@ -1,6 +1,6 @@
 package com.chico.dbinspector.auth
 
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.ObjectMapper
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Service

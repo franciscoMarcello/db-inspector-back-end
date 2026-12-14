@@ -1,8 +1,8 @@
 package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.CommandLineRunner
@@ -402,7 +402,7 @@ class KeycloakRoleBootstrap(
 ) : CommandLineRunner {
     private val log = LoggerFactory.getLogger(KeycloakRoleBootstrap::class.java)
 
-    override fun run(vararg args: String?) {
+    override fun run(vararg args: String) {
         val names = roleRepository.findAllByOrderByNameAsc().map { it.name.uppercase() }
         var created = 0
         val unmanaged = mutableListOf<String>()

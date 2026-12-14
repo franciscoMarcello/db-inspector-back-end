@@ -52,7 +52,7 @@ class AdminUserService(
             AppUserEntity(
                 name = name,
                 email = email,
-                passwordHash = passwordEncoder.encode(password),
+                passwordHash = requireNotNull(passwordEncoder.encode(password)) { "PasswordEncoder retornou nulo" },
                 active = request.active
             )
         )
@@ -117,7 +117,7 @@ class AdminUserService(
         val password = rawPassword.trim()
         PasswordPolicy.validateOrThrow(password)
 
-        user.passwordHash = passwordEncoder.encode(password)
+        user.passwordHash = requireNotNull(passwordEncoder.encode(password)) { "PasswordEncoder retornou nulo" }
         userRepository.save(user)
 
         refreshTokenRepository.findAllByUserIdAndRevokedFalse(id).forEach {

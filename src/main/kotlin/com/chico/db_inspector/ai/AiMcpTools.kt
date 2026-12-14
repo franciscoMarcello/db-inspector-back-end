@@ -3,7 +3,7 @@ package com.chico.dbinspector.ai
 import com.chico.dbinspector.email.EmailReportRequest
 import com.chico.dbinspector.email.EmailReportScheduler
 import com.chico.dbinspector.web.UpstreamContextFactory
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.ObjectMapper
 import io.modelcontextprotocol.common.McpTransportContext
 import io.modelcontextprotocol.json.McpJsonMapper
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncResourceSpecification

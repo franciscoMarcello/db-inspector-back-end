@@ -1,10 +1,10 @@
 package com.chico.dbinspector.ai
 
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.springframework.http.MediaType
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
@@ -17,10 +17,10 @@ import java.util.UUID
 class AiTokenControllerTest {
 
     private val service: AiTokenService = Mockito.mock(AiTokenService::class.java)
-    private val mapper = jacksonObjectMapper()
+    private val mapper = jacksonMapperBuilder().build()
     private val mockMvc: MockMvc = MockMvcBuilders
         .standaloneSetup(AiTokenController(service))
-        .setMessageConverters(MappingJackson2HttpMessageConverter(mapper))
+        .setMessageConverters(JacksonJsonHttpMessageConverter(mapper))
         .build()
 
     @Test

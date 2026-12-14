@@ -7,12 +7,12 @@ import com.chico.dbinspector.email.EmailReportScheduler
 import com.chico.dbinspector.email.EmailScheduleExecutionPage
 import com.chico.dbinspector.email.EmailScheduleExecutionResponse
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.springframework.core.MethodParameter
 import org.springframework.http.MediaType
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
@@ -28,10 +28,10 @@ import java.math.BigDecimal
 class EmailScheduleControllerTest {
 
     private val scheduler: EmailReportScheduler = Mockito.mock(EmailReportScheduler::class.java)
-    private val mapper = jacksonObjectMapper()
+    private val mapper = jacksonMapperBuilder().build()
     private val mockMvc: MockMvc = MockMvcBuilders
         .standaloneSetup(EmailScheduleController(scheduler))
-        .setMessageConverters(MappingJackson2HttpMessageConverter(mapper))
+        .setMessageConverters(JacksonJsonHttpMessageConverter(mapper))
         .setCustomArgumentResolvers(FixedUpstreamContextResolver(CTX))
         .build()
 

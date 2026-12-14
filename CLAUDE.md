@@ -6,8 +6,8 @@ DB Inspector é um portal de BI interno. Executa queries SQL somente-leitura con
 
 ## Stack
 
-- Kotlin 1.9 / JDK 21
-- Spring Boot 3.5
+- Kotlin 2.4 / JDK 21
+- Spring Boot 4.0
 - PostgreSQL
 - Quartz Scheduler
 - JasperReports 7

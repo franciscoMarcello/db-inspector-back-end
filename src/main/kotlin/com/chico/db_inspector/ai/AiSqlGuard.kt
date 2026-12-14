@@ -4,8 +4,8 @@ import com.chico.dbinspector.config.DbInspectorProperties
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.util.ReadOnlySqlValidator
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.module.kotlin.readValue
 import org.springframework.stereotype.Component
 import java.time.Duration
 import java.time.Instant
@@ -172,7 +172,7 @@ class AiSqlGuard(
         } catch (ex: Exception) {
             throw AiValidationException(listOf(AiProblem(caminho, "erro_no_banco", upstreamErrorMessage(ex))))
         }
-        return parsePlan(result)
+        return parsePlan(result, caminho)
     }
 
     private val blockedPattern by lazy { Regex(properties.ai.blockedColumnPattern, RegexOption.IGNORE_CASE) }
@@ -244,7 +244,18 @@ class AiSqlGuard(
         return plan
     }
 
-    internal fun parsePlan(result: Map<String, Any?>): PlanInfo {
+    /** No do plano do Postgres: precisa de "Node Type" e "Total Cost" finito; filhos em "Plans" seguem a mesma regra. */
+    private fun isValidPlanNode(node: Any?): Boolean {
+        if (node !is Map<*, *>) return false
+        if ((node["Node Type"] as? String).isNullOrBlank()) return false
+        val cost = (node["Total Cost"] as? Number)?.toDouble()
+        if (cost == null || !cost.isFinite()) return false
+        if (!node.containsKey("Plans")) return true
+        val children = node["Plans"]
+        return children is List<*> && children.all { isValidPlanNode(it) }
+    }
+
+    internal fun parsePlan(result: Map<String, Any?>, caminho: String = "sql"): PlanInfo {
         val rows = result["data"] as? List<*> ?: emptyList<Any?>()
         val first = rows.firstOrNull()
         val raw = when (first) {
@@ -255,6 +266,11 @@ class AiSqlGuard(
         val plan: Any? = when (raw) {
             is String -> runCatching { objectMapper.readValue<Any>(raw) }.getOrNull()
             else -> raw
+        }
+        // Fail closed: sem plano legivel nao ha como checar tabelas, colunas e custo.
+        val rootPlan = ((plan as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("Plan")
+        if (!isValidPlanNode(rootPlan)) {
+            throw AiValidationException(listOf(AiProblem(caminho, "plano_invalido", "Nao foi possivel ler o plano de execucao da consulta")))
         }
         val schemas = mutableSetOf<String>()
         val relations = mutableSetOf<String>()

@@ -1,7 +1,7 @@
 package com.chico.dbinspector.email
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.ObjectMapper
 import jakarta.mail.Session
 import jakarta.mail.internet.MimeMessage
 import org.junit.jupiter.api.Assertions.assertEquals

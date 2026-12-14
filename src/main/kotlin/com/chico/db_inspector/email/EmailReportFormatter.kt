@@ -1,7 +1,7 @@
 package com.chico.dbinspector.email
 
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.SerializationFeature
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.SerializationFeature
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import java.nio.charset.StandardCharsets
 
@@ -187,8 +187,7 @@ object EmailReportFormatter {
     }
 
     fun prettyJson(mapper: ObjectMapper, result: Map<String, Any?>): String {
-        val prettyMapper = mapper.copy().enable(SerializationFeature.INDENT_OUTPUT)
-        return prettyMapper.writeValueAsString(result)
+        return mapper.writer(SerializationFeature.INDENT_OUTPUT).writeValueAsString(result)
     }
 
     private fun escapeCsv(value: Any?): String {

@@ -38,7 +38,7 @@ class LinkedAccountLocalLoginTest {
     private val linked = AppUserEntity(
         id = UUID.randomUUID(),
         email = "ana@rovema.com.br",
-        passwordHash = passwordEncoder.encode("Senha-antiga-123"),
+        passwordHash = passwordEncoder.encode("Senha-antiga-123")!!,
         keycloakId = "kc-ana-0001",
         active = true
     )

@@ -236,7 +236,7 @@ class AuthBootstrap(
     private val adminPassword: String
 ) : org.springframework.boot.CommandLineRunner {
     @Transactional
-    override fun run(vararg args: String?) {
+    override fun run(vararg args: String) {
         val permissions = PermissionCodes.all.map { code ->
             permissionRepository.findByCode(code)
                 .orElseGet { permissionRepository.save(PermissionEntity(code = code)) }
@@ -261,7 +261,7 @@ class AuthBootstrap(
                 AppUserEntity(
                     name = "Administrador",
                     email = email,
-                    passwordHash = passwordEncoder.encode(password),
+                    passwordHash = requireNotNull(passwordEncoder.encode(password)) { "PasswordEncoder retornou nulo" },
                     active = true
                 )
             )

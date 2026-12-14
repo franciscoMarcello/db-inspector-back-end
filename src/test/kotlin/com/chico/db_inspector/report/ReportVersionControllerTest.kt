@@ -1,13 +1,13 @@
 package com.chico.dbinspector.report
 
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.core.MethodParameter
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
@@ -25,10 +25,10 @@ class ReportVersionControllerTest {
 
     private val versionService: ReportVersionService = Mockito.mock(ReportVersionService::class.java)
     private val reportService: ReportService = Mockito.mock(ReportService::class.java)
-    private val mapper = jacksonObjectMapper()
+    private val mapper = jacksonMapperBuilder().build()
     private val mockMvc: MockMvc = MockMvcBuilders
         .standaloneSetup(ReportVersionController(versionService, reportService))
-        .setMessageConverters(MappingJackson2HttpMessageConverter(mapper))
+        .setMessageConverters(JacksonJsonHttpMessageConverter(mapper))
         .setCustomArgumentResolvers(FixedUpstreamContextResolver(CTX))
         .build()
 
