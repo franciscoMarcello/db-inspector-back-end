@@ -6,8 +6,8 @@ import com.chico.dbinspector.email.EmailReportRequest
 import com.chico.dbinspector.email.EmailReportScheduler
 import com.chico.dbinspector.web.UpstreamContext
 import com.chico.dbinspector.web.UpstreamContextFactory
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.databind.JsonNode
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import io.modelcontextprotocol.server.McpStatelessSyncServer
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport
 import jakarta.validation.Validation
@@ -29,7 +29,7 @@ import java.util.UUID
 /** Exercita o servidor MCP de verdade: JSON-RPC pelo servlet do transporte, como um cliente faria. */
 class AiMcpServerTest {
 
-    private val mapper = jacksonObjectMapper()
+    private val mapper = jacksonMapperBuilder().build()
     private val reportService = Mockito.mock(AiReportService::class.java)
     private val catalogService = Mockito.mock(AiCatalogService::class.java)
     private val queryService = Mockito.mock(AiQueryService::class.java)
@@ -70,7 +70,7 @@ class AiMcpServerTest {
 
     @Test
     fun `lista as ferramentas e nenhuma publica, exclui ou libera`() {
-        val names = call("tools/list", "{}")["tools"].map { it["name"].asText() }.toSet()
+        val names = call("tools/list", "{}")["tools"].values().map { it["name"].asText() }.toSet()
 
         assertTrue(names.containsAll(setOf("ler_instrucoes", "buscar_tabelas", "consultar", "consultar_sap", "previa_comparacao", "validar", "criar_rascunho", "salvar_rascunho", "previa")))
         assertFalse(names.any { it.contains("public") || it.contains("exclu") || it.contains("restaur") || it.contains("token") || it.contains("aprovar") })

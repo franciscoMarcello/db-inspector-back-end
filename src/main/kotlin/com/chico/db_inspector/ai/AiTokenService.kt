@@ -181,7 +181,7 @@ class AiTokenService(
         if (!properties.localLoginEnabled()) return null
         val details = runCatching { userDetailsService.loadUserByUsername(creator.email) }
             .getOrNull() as? AuthUserPrincipal ?: return null
-        return details.authorities.map { it.authority }
+        return details.authorities.mapNotNull { it.authority }
     }
 
     private fun keycloakAccess(keycloakId: String): KeycloakUserAccess? {

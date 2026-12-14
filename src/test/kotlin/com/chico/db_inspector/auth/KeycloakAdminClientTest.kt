@@ -1,7 +1,7 @@
 package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.ObjectMapper
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull

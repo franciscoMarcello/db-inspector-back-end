@@ -97,7 +97,7 @@ class PasswordResetService(
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, SSO_ACCOUNT_MESSAGE)
         }
 
-        user.passwordHash = passwordEncoder.encode(newPassword)
+        user.passwordHash = requireNotNull(passwordEncoder.encode(newPassword)) { "PasswordEncoder retornou nulo" }
         userRepository.save(user)
 
         tokenEntity.used = true

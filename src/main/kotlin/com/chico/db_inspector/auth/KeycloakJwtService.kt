@@ -1,7 +1,7 @@
 package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.ObjectMapper
 import io.jsonwebtoken.Claims
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Jwks

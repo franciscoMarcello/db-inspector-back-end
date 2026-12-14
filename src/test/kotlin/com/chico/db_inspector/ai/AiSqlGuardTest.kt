@@ -3,7 +3,7 @@ package com.chico.dbinspector.ai
 import com.chico.dbinspector.config.DbInspectorProperties
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -15,7 +15,7 @@ class AiSqlGuardTest {
 
     private val sqlExecClient = Mockito.mock(SqlExecClient::class.java)
     private val properties = DbInspectorProperties()
-    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonObjectMapper())
+    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonMapperBuilder().build())
     private val ctx = UpstreamContext("https://api.example.com/sql/exec/", "Bearer x")
 
     private fun rules(sql: String) = guard.staticProblems(sql).map { it.regra }.toSet()
@@ -200,7 +200,7 @@ class AiSqlGuardTest {
             listOf(
                 mapOf(
                     "Plan" to mapOf(
-                        "Total Cost" to 10.0, "Schema" to "public", "Relation Name" to "res_partner",
+                        "Node Type" to "Seq Scan", "Total Cost" to 10.0, "Schema" to "public", "Relation Name" to "res_partner",
                         // Formas reais do EXPLAIN VERBOSE do Postgres 16 para linha inteira.
                         "Output" to listOf("(to_jsonb(p.*))", "((row_to_json(p.*))::text)", "(p.*)::text")
                     )
@@ -219,7 +219,7 @@ class AiSqlGuardTest {
             listOf(
                 mapOf(
                     "Plan" to mapOf(
-                        "Total Cost" to 10.0, "Schema" to "public", "Relation Name" to "res_partner",
+                        "Node Type" to "Seq Scan", "Total Cost" to 10.0, "Schema" to "public", "Relation Name" to "res_partner",
                         "Output" to listOf("id", "nome", "(count(*))")
                     )
                 )
@@ -301,7 +301,7 @@ class AiSqlGuardTest {
     )
 
     private fun planJsonText(schema: String, relation: String, cost: Double) =
-        jacksonObjectMapper().writeValueAsString(planJson(schema, relation, cost))
+        jacksonMapperBuilder().build().writeValueAsString(planJson(schema, relation, cost))
 
     private fun anyString(): String {
         Mockito.anyString()

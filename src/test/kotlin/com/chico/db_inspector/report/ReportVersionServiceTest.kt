@@ -2,7 +2,7 @@ package com.chico.dbinspector.report
 
 import com.chico.dbinspector.auth.AdminAuditService
 import com.chico.dbinspector.auth.AuthUserPrincipal
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -39,7 +39,7 @@ class ReportVersionServiceTest {
         variableService = ReportVariableService(),
         accessControl = accessControl,
         auditService = auditService,
-        objectMapper = jacksonObjectMapper()
+        objectMapper = jacksonMapperBuilder().build()
     )
 
     private val versions = mutableListOf<ReportVersionEntity>()

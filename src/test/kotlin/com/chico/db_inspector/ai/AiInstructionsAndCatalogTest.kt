@@ -5,8 +5,8 @@ import com.chico.dbinspector.report.JasperFormat
 import com.chico.dbinspector.report.ReportVariableRequest
 import com.chico.dbinspector.report.ReportVariableService
 import com.chico.dbinspector.service.SqlExecClient
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.fasterxml.jackson.module.kotlin.readValue
+import tools.jackson.module.kotlin.jacksonMapperBuilder
+import tools.jackson.module.kotlin.readValue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -20,7 +20,7 @@ import java.util.zip.ZipInputStream
 
 class AiInstructionsAndCatalogTest {
 
-    private val mapper = jacksonObjectMapper()
+    private val mapper = jacksonMapperBuilder().build()
     private val properties = DbInspectorProperties()
     private val guard = AiSqlGuard(Mockito.mock(SqlExecClient::class.java), properties, mapper)
     private val catalog = AiCatalogService(guard, Mockito.mock(SqlExecClient::class.java), mapper, properties)

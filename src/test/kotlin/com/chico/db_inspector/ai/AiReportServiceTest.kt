@@ -16,7 +16,7 @@ import com.chico.dbinspector.report.ReportVersionService
 import com.chico.dbinspector.service.HanaQueryService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.web.UpstreamContext
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -34,7 +34,7 @@ class AiReportServiceTest {
     private val hana = Mockito.mock(HanaQueryService::class.java)
     private val auditService = Mockito.mock(com.chico.dbinspector.auth.AdminAuditService::class.java)
     private val properties = DbInspectorProperties()
-    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonObjectMapper())
+    private val guard = AiSqlGuard(sqlExecClient, properties, jacksonMapperBuilder().build())
     private val service = AiReportService(
         reportService = reportServiceMock,
         versionService = versionService,
@@ -67,7 +67,7 @@ class AiReportServiceTest {
             executed += query
             when {
                 query.startsWith("EXPLAIN") -> mapOf(
-                    "data" to listOf(mapOf("QUERY PLAN" to listOf(mapOf("Plan" to mapOf("Total Cost" to 10.0, "Schema" to planSchema, "Relation Name" to "colheita")))))
+                    "data" to listOf(mapOf("QUERY PLAN" to listOf(mapOf("Plan" to mapOf("Node Type" to "Seq Scan", "Total Cost" to 10.0, "Schema" to planSchema, "Relation Name" to "colheita")))))
                 )
                 query.contains("ai_opcoes") -> mapOf("data" to emptyList<Any>(), "fields" to listOf(mapOf("name" to "valor"), mapOf("name" to "descricao")))
                 query.contains("ai_comparacao") -> mapOf("data" to dataRows, "fields" to columns.map { mapOf("name" to it) })

@@ -4,7 +4,7 @@ import com.chico.dbinspector.auth.AdminAuditService
 import com.chico.dbinspector.auth.AuthUserPrincipal
 import com.chico.dbinspector.config.DbInspectorProperties
 import com.chico.dbinspector.service.SqlExecClient
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import tools.jackson.module.kotlin.jacksonMapperBuilder
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -29,7 +29,7 @@ class AiApprovalServiceTest {
 
     private val repository = Mockito.mock(AiQueryApprovalRepository::class.java)
     private val properties = DbInspectorProperties()
-    private val guard = AiSqlGuard(Mockito.mock(SqlExecClient::class.java), properties, jacksonObjectMapper())
+    private val guard = AiSqlGuard(Mockito.mock(SqlExecClient::class.java), properties, jacksonMapperBuilder().build())
     private val now = Instant.parse("2026-10-16T12:00:00Z")
     private val service = AiApprovalService(
         repository, guard, Mockito.mock(AdminAuditService::class.java), properties, Clock.fixed(now, ZoneOffset.UTC)

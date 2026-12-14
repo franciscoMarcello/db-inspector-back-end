@@ -4,7 +4,7 @@ Guia rapido para agentes OpenCode neste repositorio. Complementa `CLAUDE.md` com
 
 ## Comandos confiaveis (Gradle)
 
-- Use sempre wrapper: `./gradlew` (Gradle 8.14.3).
+- Use sempre wrapper: `./gradlew` (Gradle 9.9.4).
 - Build sem testes: `./gradlew assemble`.
 - Suite completa: `./gradlew test`.
 - Teste focado: `./gradlew test --tests "com.chico.dbinspector.util.ReadOnlySqlValidatorTest"`.

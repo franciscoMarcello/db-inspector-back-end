@@ -1,10 +1,10 @@
 package com.chico.dbinspector.ai
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import com.fasterxml.jackson.databind.ObjectMapper
+import tools.jackson.databind.json.JsonMapper
 import io.modelcontextprotocol.common.McpTransportContext
 import io.modelcontextprotocol.json.McpJsonMapper
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator
 import io.modelcontextprotocol.server.McpServer
 import io.modelcontextprotocol.server.McpStatelessSyncServer
@@ -28,7 +28,7 @@ import org.springframework.security.core.context.SecurityContextHolder
 class AiMcpConfig {
 
     @Bean
-    fun aiMcpJsonMapper(objectMapper: ObjectMapper): McpJsonMapper = JacksonMcpJsonMapper(objectMapper)
+    fun aiMcpJsonMapper(objectMapper: JsonMapper): McpJsonMapper = JacksonMcpJsonMapper(objectMapper)
 
     @Bean
     fun aiMcpTransport(jsonMapper: McpJsonMapper, properties: DbInspectorProperties): HttpServletStatelessServerTransport =
