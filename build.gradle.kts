@@ -1,3 +1,16 @@
+// Build-only: spring-boot-gradle-plugin 4.0.10 (bootBuildImage) pulls vulnerable httpclient5/httpcore5/commons-lang3
+// (GHSA-hjcp-jmpx-g3qm, hf6x-8p5f-cgmf, v3jc-474w-2wm6, j288-q9x7-2f5v). Remove once the plugin ships fixed versions.
+buildscript {
+	dependencies {
+		constraints {
+			classpath("org.apache.httpcomponents.client5:httpclient5:5.6.6")
+			classpath("org.apache.httpcomponents.core5:httpcore5:5.4.4")
+			classpath("org.apache.httpcomponents.core5:httpcore5-h2:5.4.4")
+			classpath("org.apache.commons:commons-lang3:3.22.0")
+		}
+	}
+}
+
 plugins {
 	kotlin("jvm") version "2.4.21"
 	kotlin("plugin.spring") version "2.4.21"
