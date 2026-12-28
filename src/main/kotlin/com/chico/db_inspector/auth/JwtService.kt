@@ -94,7 +94,11 @@ class JwtService(
         else -> MacAlgorithm.HS256
     }
 
-    private fun MacAlgorithm.jcaName() = "HmacSHA" + name.removePrefix("HS")
+    private fun MacAlgorithm.jcaName() = when (this) {
+        MacAlgorithm.HS512 -> "HmacSHA512"
+        MacAlgorithm.HS384 -> "HmacSHA384"
+        else -> "HmacSHA256"
+    }
 }
 
 data class RefreshTokenPayload(
