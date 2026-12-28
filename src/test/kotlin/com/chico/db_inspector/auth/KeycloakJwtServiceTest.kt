@@ -2,7 +2,12 @@ package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
 import tools.jackson.databind.ObjectMapper
-import io.jsonwebtoken.Jwts
+import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.JWSHeader
+import com.nimbusds.jose.crypto.MACSigner
+import com.nimbusds.jose.crypto.RSASSASigner
+import com.nimbusds.jwt.JWTClaimsSet
+import com.nimbusds.jwt.SignedJWT
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -26,7 +31,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Base64
 import java.util.Date
-import javax.crypto.spec.SecretKeySpec
 
 class KeycloakJwtServiceTest {
 
@@ -92,12 +96,11 @@ class KeycloakJwtServiceTest {
 
     @Test
     fun `recusa HS256 mesmo assinado e sem consultar o JWKS`() {
-        val hmac = SecretKeySpec(ByteArray(32) { 7 }, "HmacSHA256")
-        val forged = Jwts.builder().header().keyId("k1").and()
-            .issuer(ISSUER).claim("azp", "agroreports").subject("kc-ana-0001")
-            .expiration(Date.from(clock.instant().plusSeconds(300)))
-            .signWith(hmac, Jwts.SIG.HS256)
-            .compact()
+        val forged = SignedJWT(
+            JWSHeader.Builder(JWSAlgorithm.HS256).keyID("k1").build(),
+            JWTClaimsSet.Builder().issuer(ISSUER).claim("azp", "agroreports").subject("kc-ana-0001")
+                .expirationTime(Date.from(clock.instant().plusSeconds(300))).build()
+        ).apply { sign(MACSigner(ByteArray(32) { 7 })) }.serialize()
 
         assertFalse(service.isKeycloakToken(forged))
         assertThrows(IllegalArgumentException::class.java) { service.validate(forged) }
@@ -141,16 +144,17 @@ class KeycloakJwtServiceTest {
         expiresAt: Instant = clock.instant().plusSeconds(300),
         typ: String = "Bearer"
     ): String =
-        Jwts.builder()
-            .header().keyId(kid).and()
-            .issuer(issuer)
-            .subject("kc-ana-0001")
-            .claim("azp", azp)
-            .claim("typ", typ)
-            .issuedAt(Date.from(clock.instant()))
-            .expiration(Date.from(expiresAt))
-            .signWith(signer, Jwts.SIG.RS256)
-            .compact()
+        SignedJWT(
+            JWSHeader.Builder(JWSAlgorithm.RS256).keyID(kid).build(),
+            JWTClaimsSet.Builder()
+                .issuer(issuer)
+                .subject("kc-ana-0001")
+                .claim("azp", azp)
+                .claim("typ", typ)
+                .issueTime(Date.from(clock.instant()))
+                .expirationTime(Date.from(expiresAt))
+                .build()
+        ).apply { sign(RSASSASigner(signer)) }.serialize()
 
     @Test
     fun `chave de criptografia do realm nao valida assinatura`() {
