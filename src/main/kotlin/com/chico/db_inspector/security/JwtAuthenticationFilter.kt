@@ -9,7 +9,6 @@ import com.chico.dbinspector.auth.KeycloakJwtService
 import com.chico.dbinspector.auth.KeycloakLoginRejectedException
 import com.chico.dbinspector.auth.KeycloakUserService
 import com.chico.dbinspector.config.DbInspectorProperties
-import io.jsonwebtoken.Claims
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -144,7 +143,7 @@ class JwtAuthenticationFilter(
     }
 
     /** Primeiro acesso em duas requisicoes simultaneas: a segunda perde na chave unica e acha o que a primeira gravou. */
-    private fun resolveKeycloakPrincipal(claims: Claims): AuthUserPrincipal =
+    private fun resolveKeycloakPrincipal(claims: Map<String, Any>): AuthUserPrincipal =
         try {
             keycloakUserService.principalFor(claims)
         } catch (_: DataIntegrityViolationException) {

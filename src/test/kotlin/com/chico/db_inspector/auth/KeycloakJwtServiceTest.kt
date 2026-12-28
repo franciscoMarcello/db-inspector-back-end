@@ -54,7 +54,7 @@ class KeycloakJwtServiceTest {
 
         val claims = service.validate(token())
 
-        assertEquals("kc-ana-0001", claims.subject)
+        assertEquals("kc-ana-0001", claims["sub"])
         server.verify()
     }
 
@@ -125,7 +125,7 @@ class KeycloakJwtServiceTest {
         assertThrows(IllegalArgumentException::class.java) { service.validate(rotated) }
 
         clock.advance(Duration.ofSeconds(31))
-        assertEquals("kc-ana-0001", service.validate(rotated).subject)
+        assertEquals("kc-ana-0001", service.validate(rotated)["sub"])
         server.verify()
     }
 

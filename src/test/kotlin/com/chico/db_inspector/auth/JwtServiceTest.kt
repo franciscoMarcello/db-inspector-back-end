@@ -19,7 +19,7 @@ class JwtServiceTest {
         val claims = service.parseAccessToken(service.generateAccessToken(user).first)
 
         assertEquals("ana@rovema.com.br", claims.subject)
-        assertEquals(user.id.toString(), claims["uid"])
+        assertEquals(user.id.toString(), claims.getClaimAsString("uid"))
     }
 
     @Test

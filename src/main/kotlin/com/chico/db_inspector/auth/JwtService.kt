@@ -1,18 +1,23 @@
 package com.chico.dbinspector.auth
 
-import io.jsonwebtoken.Claims
-import io.jsonwebtoken.Jwts
-import io.jsonwebtoken.io.Decoders
-import io.jsonwebtoken.security.Keys
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm
+import org.springframework.security.oauth2.jwt.JwsHeader
+import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtClaimsSet
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters
+import org.springframework.security.oauth2.jwt.JwtTimestampValidator
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
-import java.util.Date
 import java.util.UUID
 import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 
 @Service
 class JwtService(
@@ -23,6 +28,11 @@ class JwtService(
     private val refreshTtlDays: Long
 ) {
     private val secretKey: SecretKey = toSecretKey(jwtSecret)
+    private val algorithm = macAlgorithmFor(secretKey.encoded.size)
+    private val encoder = NimbusJwtEncoder.withSecretKey(secretKey).algorithm(algorithm).build()
+    private val decoder = NimbusJwtDecoder.withSecretKey(secretKey).macAlgorithm(algorithm).build().apply {
+        setJwtValidator(JwtTimestampValidator(Duration.ZERO))
+    }
     private val secureRandom = SecureRandom()
 
     fun generateAccessToken(user: AppUserEntity): Pair<String, Instant> {
@@ -30,23 +40,18 @@ class JwtService(
         val now = Instant.now()
         val expiresAt = now.plusSeconds(accessTtlMinutes * 60)
 
-        val token = Jwts.builder()
+        val claims = JwtClaimsSet.builder()
             .subject(user.email)
             .claim("uid", userId.toString())
-            .issuedAt(Date.from(now))
-            .expiration(Date.from(expiresAt))
-            .signWith(secretKey)
-            .compact()
+            .issuedAt(now)
+            .expiresAt(expiresAt)
+            .build()
+        val token = encoder.encode(JwtEncoderParameters.from(JwsHeader.with(algorithm).build(), claims)).tokenValue
 
         return token to expiresAt
     }
 
-    fun parseAccessToken(token: String): Claims =
-        Jwts.parser()
-            .verifyWith(secretKey)
-            .build()
-            .parseSignedClaims(token)
-            .payload
+    fun parseAccessToken(token: String): Jwt = decoder.decode(token)
 
     fun generateRefreshToken(): RefreshTokenPayload {
         val raw = randomToken()
@@ -75,12 +80,21 @@ class JwtService(
         val normalized = rawSecret.trim()
         require(normalized.isNotBlank()) { "dbinspector.auth.jwt.secret nao pode ser vazio" }
 
-        val bytes = runCatching { Decoders.BASE64.decode(normalized) }
+        val bytes = runCatching { Base64.getDecoder().decode(normalized) }
             .getOrElse { normalized.toByteArray(Charsets.UTF_8) }
 
         require(bytes.size >= 32) { "JWT secret precisa de pelo menos 32 bytes" }
-        return Keys.hmacShaKeyFor(bytes)
+        return SecretKeySpec(bytes, macAlgorithmFor(bytes.size).jcaName())
     }
+
+    /** Como a jjwt escolhia: assim os tokens emitidos antes da troca continuam validos. */
+    private fun macAlgorithmFor(keyBytes: Int): MacAlgorithm = when {
+        keyBytes >= 64 -> MacAlgorithm.HS512
+        keyBytes >= 48 -> MacAlgorithm.HS384
+        else -> MacAlgorithm.HS256
+    }
+
+    private fun MacAlgorithm.jcaName() = "HmacSHA" + name.removePrefix("HS")
 }
 
 data class RefreshTokenPayload(
