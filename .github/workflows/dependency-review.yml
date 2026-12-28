@@ -38,3 +38,7 @@ jobs:
           retry-on-snapshot-warnings: true
           retry-on-snapshot-warnings-timeout: 300
           comment-summary-in-pr: on-failure
+          # GHSA-j78m-9g88-c867 (jjwt-impl <= 0.13.0, sem versao corrigida): descompressao sem limite de JWE.
+          # O app so valida JWS (parseSignedClaims, sem chave de decriptacao), entao JWE e recusado antes
+          # de descomprimir. Remover quando a jjwt publicar a correcao.
+          allow-ghsas: GHSA-j78m-9g88-c867
