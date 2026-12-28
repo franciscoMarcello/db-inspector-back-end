@@ -37,6 +37,48 @@ class AdminAuditServiceTest {
     }
 
     @Test
+    fun `log guarda a cadeia X-Forwarded-For e o remoteAddr`() {
+        val request = MockHttpServletRequest().apply {
+            addHeader("X-Forwarded-For", "8.8.8.8, 10.0.0.5")
+            remoteAddr = "10.0.1.7"
+        }
+        RequestContextHolder.setRequestAttributes(ServletRequestAttributes(request))
+
+        service.log("ACAO", "TIPO", null)
+
+        val details = savedDetails()
+        assertEquals("8.8.8.8, 10.0.0.5", details["forwardedFor"])
+        assertEquals("10.0.1.7", details["remoteAddr"])
+    }
+
+    @Test
+    fun `logSsoLogin grava AUTH_SSO_LOGIN`() {
+        val userId = UUID.randomUUID()
+
+        service.logSsoLogin(userId, "ana@rovema.com.br", 1767000000L, "sid-1")
+
+        val entity = savedEntity()
+        assertEquals("AUTH_SSO_LOGIN", entity.action)
+        assertEquals("USER", entity.targetType)
+        assertEquals(userId.toString(), entity.targetId)
+        val details = details(entity)
+        assertEquals("ana@rovema.com.br", details["email"])
+        assertEquals(1767000000L, (details["authTime"] as Number).toLong())
+        assertEquals("sid-1", details["sid"])
+    }
+
+    // Chamados dentro de transacao readOnly (runVersion) ou que pode sofrer rollback (principalFor):
+    // sem transacao propria a linha nao e gravada.
+    @Test
+    fun `auditoria de consulta e login roda em transacao propria`() {
+        listOf("logReportRun", "logSqlQuery", "logSsoLogin").forEach { name ->
+            val method = AdminAuditService::class.java.methods.first { it.name == name }
+            val tx = method.getAnnotation(org.springframework.transaction.annotation.Transactional::class.java)
+            assertEquals(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW, tx?.propagation, name)
+        }
+    }
+
+    @Test
     fun `log sem requisicao nao grava clientIp`() {
         service.log("ACAO", "TIPO", null)
 

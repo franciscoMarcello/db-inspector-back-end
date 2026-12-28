@@ -119,7 +119,7 @@ class KeycloakUserServiceTest {
     }
 
     private fun ssoLogins() = Mockito.mockingDetails(auditService).invocations
-        .filter { it.method.name == "log" && it.arguments[0] == "AUTH_SSO_LOGIN" }
+        .filter { it.method.name == "logSsoLogin" }
 
     @Test
     fun `primeiro token da autenticacao grava AUTH_SSO_LOGIN`() {
@@ -128,11 +128,9 @@ class KeycloakUserServiceTest {
         service.principalFor(claims(authTime = 1767000000L))
 
         val login = ssoLogins().single()
-        assertEquals("USER", login.arguments[1])
-        assertEquals(user.id.toString(), login.arguments[2])
-        val details = login.arguments[3] as Map<*, *>
-        assertEquals(1767000000L, details["authTime"])
-        assertEquals("ana@rovema.com.br", details["email"])
+        assertEquals(user.id, login.arguments[0])
+        assertEquals("ana@rovema.com.br", login.arguments[1])
+        assertEquals(1767000000L, login.arguments[2])
     }
 
     @Test

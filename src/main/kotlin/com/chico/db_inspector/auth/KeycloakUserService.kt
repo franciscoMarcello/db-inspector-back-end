@@ -135,12 +135,7 @@ class KeycloakUserService(
     private fun auditLogin(keycloakId: String, user: AppUserEntity, claims: Claims) {
         val authTime = claims["auth_time"] ?: return
         if (!seenLogins.add("$keycloakId|$authTime")) return
-        auditService.log(
-            action = "AUTH_SSO_LOGIN",
-            targetType = "USER",
-            targetId = user.id?.toString(),
-            details = mapOf("email" to user.email, "authTime" to authTime, "sid" to claims["sid"])
-        )
+        auditService.logSsoLogin(user.id, user.email, authTime, claims["sid"])
     }
 
     private fun audit(action: String, user: AppUserEntity) {
