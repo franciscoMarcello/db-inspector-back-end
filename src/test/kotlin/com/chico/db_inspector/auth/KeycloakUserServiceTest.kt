@@ -112,9 +112,68 @@ class KeycloakUserServiceTest {
         assertTrue("ROLE_ANALISTA" in authorities)
     }
 
-    private fun claims(emailVerified: Boolean = true): Claims =
+    private fun activeUser(): AppUserEntity {
+        val user = AppUserEntity(id = UUID.randomUUID(), name = "Ana Souza", email = "ana@rovema.com.br", keycloakId = SUB, active = true)
+        Mockito.`when`(userRepository.findByKeycloakId(SUB)).thenReturn(Optional.of(user))
+        return user
+    }
+
+    private fun ssoLogins() = Mockito.mockingDetails(auditService).invocations
+        .filter { it.method.name == "logSsoLogin" }
+
+    @Test
+    fun `primeiro token da autenticacao grava AUTH_SSO_LOGIN`() {
+        val user = activeUser()
+
+        service.principalFor(claims(authTime = 1767000000L))
+
+        val login = ssoLogins().single()
+        assertEquals(user.id, login.arguments[0])
+        assertEquals("ana@rovema.com.br", login.arguments[1])
+        assertEquals(1767000000L, login.arguments[2])
+    }
+
+    @Test
+    fun `mesmo auth_time nao grava de novo`() {
+        activeUser()
+
+        service.principalFor(claims(authTime = 1767000000L))
+        service.principalFor(claims(authTime = 1767000000L))
+
+        assertEquals(1, ssoLogins().size)
+    }
+
+    @Test
+    fun `novo auth_time grava outro login`() {
+        activeUser()
+
+        service.principalFor(claims(authTime = 1767000000L))
+        service.principalFor(claims(authTime = 1767003600L))
+
+        assertEquals(2, ssoLogins().size)
+    }
+
+    @Test
+    fun `token sem auth_time nao grava`() {
+        activeUser()
+
+        service.principalFor(claims())
+
+        assertTrue(ssoLogins().isEmpty())
+    }
+
+    @Test
+    fun `usuario desativado nao grava login`() {
+        activeUser().active = false
+
+        assertThrows(KeycloakLoginRejectedException::class.java) { service.principalFor(claims(authTime = 1767000000L)) }
+        assertTrue(ssoLogins().isEmpty())
+    }
+
+    private fun claims(emailVerified: Boolean = true, authTime: Long? = null): Claims =
         Jwts.claims()
             .subject(SUB)
+            .apply { if (authTime != null) add("auth_time", authTime) }
             .add("email", "Ana@Rovema.com.br")
             .add("email_verified", emailVerified)
             .add("name", "Ana Souza")

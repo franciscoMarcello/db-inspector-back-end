@@ -1,12 +1,15 @@
 package com.chico.dbinspector.controller
 
+import com.chico.dbinspector.auth.AdminAuditService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.web.UpstreamContext
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.springframework.core.MethodParameter
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import org.springframework.web.bind.support.WebDataBinderFactory
@@ -17,8 +20,9 @@ import org.springframework.web.method.support.ModelAndViewContainer
 class SqlMetadataControllerTest {
 
     private val sqlExecClient = Mockito.mock(SqlExecClient::class.java)
+    private val auditService = Mockito.mock(AdminAuditService::class.java)
     private val mockMvc: MockMvc = MockMvcBuilders
-        .standaloneSetup(SqlMetadataController(sqlExecClient))
+        .standaloneSetup(SqlMetadataController(sqlExecClient, auditService))
         .setCustomArgumentResolvers(FixedUpstreamContextResolver())
         .build()
 
@@ -51,6 +55,41 @@ class SqlMetadataControllerTest {
         Mockito.verify(sqlExecClient).exec(
             Mockito.anyString(), Mockito.anyString(), Mockito.contains("table_schema = 'agricola'") ?: "", Mockito.eq(true), Mockito.eq(true)
         )
+    }
+
+    private fun stubExec() {
+        Mockito.`when`(sqlExecClient.exec(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean(), Mockito.anyBoolean()))
+            .thenReturn(mapOf("data" to emptyList<Any>()))
+    }
+
+    private fun postQuery(path: String, body: String) =
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk)
+
+    @Test
+    fun `query da pagina 0 grava SQL enviado`() {
+        stubExec()
+
+        postQuery("/api/db/query", "{\"query\":\"select 1\"}")
+
+        Mockito.verify(auditService).logSqlQuery("select 1")
+    }
+
+    @Test
+    fun `query da pagina 1 nao grava`() {
+        stubExec()
+
+        postQuery("/api/db/query", "{\"query\":\"select 1\",\"page\":1}")
+
+        Mockito.verifyNoInteractions(auditService)
+    }
+
+    @Test
+    fun `query all grava`() {
+        stubExec()
+
+        postQuery("/api/db/query/all", "{\"query\":\"select 1\"}")
+
+        Mockito.verify(auditService).logSqlQuery("select 1")
     }
 
     private class FixedUpstreamContextResolver : HandlerMethodArgumentResolver {

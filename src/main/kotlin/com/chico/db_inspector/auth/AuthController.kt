@@ -17,11 +17,7 @@ class AuthController(
 ) {
     @PostMapping("/login")
     fun login(@Valid @RequestBody request: LoginRequest, servletRequest: HttpServletRequest): AuthResponse {
-        val forwarded = servletRequest.getHeader("X-Forwarded-For")
-        val clientIp = forwarded?.split(",")?.firstOrNull()?.trim().takeUnless { it.isNullOrBlank() }
-            ?: servletRequest.remoteAddr
-            ?: "unknown"
-        return authService.login(request, clientIp)
+        return authService.login(request, servletRequest.clientIp())
     }
 
     @PostMapping("/refresh")

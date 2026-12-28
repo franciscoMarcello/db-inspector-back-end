@@ -5,6 +5,7 @@ import io.jsonwebtoken.Claims
 import jakarta.transaction.Transactional
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import java.util.concurrent.ConcurrentHashMap
 
 /** Token valido, mas a pessoa nao pode entrar (sem e-mail verificado, desativada, e-mail de outra conta). */
 class KeycloakLoginRejectedException(message: String) : RuntimeException(message)
@@ -30,6 +31,10 @@ class KeycloakUserService(
 ) {
     private val log = LoggerFactory.getLogger(KeycloakUserService::class.java)
 
+    // shortcut: em memoria, cresce um item por login e reiniciar o backend grava de novo quem esta logado;
+    // trocar por consulta ao banco se a memoria ou os repetidos incomodarem.
+    private val seenLogins = ConcurrentHashMap.newKeySet<String>()
+
     @Transactional
     fun principalFor(claims: Claims): AuthUserPrincipal {
         val keycloakId = claims.subject?.trim().takeUnless { it.isNullOrBlank() }
@@ -45,6 +50,7 @@ class KeycloakUserService(
             throw KeycloakLoginRejectedException("Usuario desativado no agroreports. Fale com um administrador")
         }
         updateProfile(user, email, emailVerified, name)
+        auditLogin(keycloakId, user, claims)
 
         val roles = syncRoles(user, tokenRoles(claims))
         return AuthUserPrincipal(
@@ -123,6 +129,13 @@ class KeycloakUserService(
         val roleIds = roles.mapNotNull { it.id }
         val permissions = if (roleIds.isEmpty()) emptyList() else rolePermissionRepository.findPermissionCodesByRoleIds(roleIds)
         return roles.map { "ROLE_${it.name.uppercase()}" } + permissions
+    }
+
+    /** O token chega a cada requisicao; auth_time so muda num login novo, entao grava uma vez por login. */
+    private fun auditLogin(keycloakId: String, user: AppUserEntity, claims: Claims) {
+        val authTime = claims["auth_time"] ?: return
+        if (!seenLogins.add("$keycloakId|$authTime")) return
+        auditService.logSsoLogin(user.id, user.email, authTime, claims["sid"])
     }
 
     private fun audit(action: String, user: AppUserEntity) {

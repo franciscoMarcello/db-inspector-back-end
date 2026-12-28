@@ -234,6 +234,24 @@ class AiReportServiceTest {
     }
 
     @Test
+    fun `previa grava REPORT_RUN com token`() {
+        asAiToken("REPORT_RUN")
+        try {
+            val id = java.util.UUID.randomUUID()
+            comparisonReport(id, null)
+
+            service.preview(id, 2, AiPreviewRequest(), ctx)
+
+            Mockito.verify(auditService).logReportRun(
+                id, "Saidas x OIGE", 2, "previa_ia",
+                "SELECT c.id AS doc, c.peso_real AS kg FROM agricola.colheita c", emptyMap(), "t"
+            )
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext()
+        }
+    }
+
+    @Test
     fun `previa de comparacao confere os dois lados e avisa alias que so difere em maiusculas`() {
         asAiToken("REPORT_RUN")
         try {

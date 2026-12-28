@@ -237,7 +237,8 @@ class ReportServiceScheduleTest {
             jrxmlGuard = com.chico.dbinspector.ai.AiJrxmlGuard(),
             sqlExecClient = sqlExecClient,
             hanaQueryService = hana,
-            properties = DbInspectorProperties()
+            properties = DbInspectorProperties(),
+            auditService = Mockito.mock(com.chico.dbinspector.auth.AdminAuditService::class.java)
         )
     }
 }

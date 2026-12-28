@@ -80,6 +80,7 @@ class ReportServiceColumnsTest {
             sqlExecClient = sqlExecClient,
             hanaQueryService = hanaQueryService,
             properties = DbInspectorProperties(),
+            auditService = Mockito.mock(com.chico.dbinspector.auth.AdminAuditService::class.java),
             clock = Clock.fixed(Instant.parse("2026-05-27T19:15:00Z"), ZoneOffset.UTC)
         )
 
@@ -136,7 +137,8 @@ class ReportServiceColumnsTest {
             jrxmlGuard = com.chico.dbinspector.ai.AiJrxmlGuard(),
             sqlExecClient = sqlExecClient,
             hanaQueryService = hanaQueryService,
-            properties = DbInspectorProperties()
+            properties = DbInspectorProperties(),
+            auditService = Mockito.mock(com.chico.dbinspector.auth.AdminAuditService::class.java)
         )
 
         val ex = assertThrows(ResponseStatusException::class.java) {

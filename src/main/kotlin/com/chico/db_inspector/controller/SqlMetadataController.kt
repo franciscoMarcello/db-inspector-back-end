@@ -1,6 +1,7 @@
 package com.chico.dbinspector.controller
 
 import com.chico.db_inspector.model.SqlQuery
+import com.chico.dbinspector.auth.AdminAuditService
 import com.chico.dbinspector.service.SqlExecClient
 import com.chico.dbinspector.util.ReadOnlySqlValidator
 import com.chico.dbinspector.web.UpstreamContext
@@ -13,7 +14,10 @@ import org.springframework.http.HttpStatus
 
 @RestController
 @RequestMapping("/api/db")
-class SqlMetadataController(private val sql: SqlExecClient) {
+class SqlMetadataController(
+    private val sql: SqlExecClient,
+    private val auditService: AdminAuditService
+) {
     companion object {
         private const val DEFAULT_PAGE_SIZE = 200
         private const val MAX_PAGE_SIZE = 1_000
@@ -157,6 +161,8 @@ class SqlMetadataController(private val sql: SqlExecClient) {
             body.asDict ?: true,
             body.withDescription ?: true
         )
+        // Trocar de pagina repete a mesma consulta: so a primeira entra na auditoria.
+        if (page == 0) auditService.logSqlQuery(q)
         val payload = linkedMapOf<String, Any?>(
             "page" to page,
             "size" to size,
@@ -173,6 +179,7 @@ class SqlMetadataController(private val sql: SqlExecClient) {
         require(q.isNotEmpty()) { "SQL nao pode ser vazia" }
         ReadOnlySqlValidator.requireReadOnly(q)
         val result = sql.exec(ctx.endpointUrl, ctx.bearer, q, body.asDict ?: true, body.withDescription ?: true)
+        auditService.logSqlQuery(q)
         return ResponseEntity.ok(result)
     }
 

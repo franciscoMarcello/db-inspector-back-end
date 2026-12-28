@@ -45,7 +45,8 @@ class ReportServiceCompareVersionTest {
         jrxmlGuard = com.chico.dbinspector.ai.AiJrxmlGuard(),
         sqlExecClient = sqlExecClient,
         hanaQueryService = hanaQueryService,
-        properties = DbInspectorProperties()
+        properties = DbInspectorProperties(),
+        auditService = Mockito.mock(com.chico.dbinspector.auth.AdminAuditService::class.java)
     )
 
     private val reportId = UUID.randomUUID()
