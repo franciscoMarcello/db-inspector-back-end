@@ -1,6 +1,7 @@
 package com.chico.dbinspector.report
 
 import com.chico.dbinspector.ai.AiJrxmlGuard
+import com.chico.dbinspector.auth.AdminAuditService
 import com.chico.dbinspector.config.DbInspectorProperties
 import com.chico.dbinspector.email.ScheduleFailure
 import com.chico.dbinspector.email.ScheduleMessages
@@ -45,6 +46,7 @@ class ReportService(
     private val sqlExecClient: SqlExecClient,
     private val hanaQueryService: HanaQueryService,
     private val properties: DbInspectorProperties,
+    private val auditService: AdminAuditService,
     private val clock: Clock = Clock.systemDefaultZone()
 ) {
     companion object {
@@ -240,14 +242,14 @@ class ReportService(
             ResponseStatusException(HttpStatus.NOT_FOUND, "Report nao encontrado")
         }
         requireRunnable(entity)
-        return runPage(entity, ctx, request)
+        return runPage(entity, ctx, request, versao = null)
     }
 
     /** Previa de uma versao (rascunho ou antiga) sem publica-la. Exige permissao de edicao. */
     @Transactional(readOnly = true)
     fun runVersion(id: UUID, versionNumber: Int, ctx: UpstreamContext, request: ReportRunRequest): ReportRunResponse {
         requireRunAccess(id)
-        return runPage(versionService.transientReport(id, versionNumber), ctx, request)
+        return runPage(versionService.transientReport(id, versionNumber), ctx, request, versionNumber)
     }
 
     @Transactional(readOnly = true)
@@ -268,10 +270,12 @@ class ReportService(
         return pdfService.generatePdf(id, entity, execution, request)
     }
 
-    private fun runPage(entity: ReportEntity, ctx: UpstreamContext, request: ReportRunRequest): ReportRunResponse {
+    private fun runPage(entity: ReportEntity, ctx: UpstreamContext, request: ReportRunRequest, versao: Int?): ReportRunResponse {
         val page = (request.page ?: 0).coerceAtLeast(0)
         val size = (request.size ?: DEFAULT_PAGE_SIZE).coerceIn(1, MAX_PAGE_SIZE)
         val execution = executeReportPage(entity, ctx, request.params, page, size)
+        // Trocar de pagina repete a mesma consulta: so a primeira entra na auditoria.
+        if (page == 0) auditService.logReportRun(entity.id, entity.name, versao, "tela", execution.query, request.params)
         val summaries = summaryService.compute(execution.columns, execution.rows)
 
         val now = ZonedDateTime.now(clock)
@@ -332,14 +336,14 @@ class ReportService(
             ResponseStatusException(HttpStatus.NOT_FOUND, "Report nao encontrado")
         }
         requireRunnable(entity)
-        return compareEntity(entity, ctx, request)
+        return compareEntity(entity, ctx, request, versao = null)
     }
 
     /** Comparacao de uma versao (rascunho ou antiga) com o SAP, sem publica-la. */
     @Transactional(readOnly = true)
     fun compareVersion(id: UUID, versionNumber: Int, ctx: UpstreamContext, request: ReportRunRequest): ComparisonResponse {
         requireRunAccess(id)
-        return compareEntity(versionService.transientReport(id, versionNumber), ctx, request)
+        return compareEntity(versionService.transientReport(id, versionNumber), ctx, request, versionNumber)
     }
 
     /**
@@ -353,11 +357,12 @@ class ReportService(
         accessControl.requireReportAccess(report, AccessAction.RUN)
     }
 
-    private fun compareEntity(entity: ReportEntity, ctx: UpstreamContext, request: ReportRunRequest): ComparisonResponse {
+    private fun compareEntity(entity: ReportEntity, ctx: UpstreamContext, request: ReportRunRequest, versao: Int?): ComparisonResponse {
         val secondSql = entity.secondSql?.trim().takeIf { !it.isNullOrBlank() }
             ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Relatorio sem SQL de comparacao configurado")
 
         val execution1 = executeReport(entity, ctx, request.params)
+        auditService.logReportRun(entity.id, entity.name, versao, "comparacao", execution1.query, request.params)
         val source1 = ComparisonSource(
             label = "Sistema",
             columns = execution1.columns,

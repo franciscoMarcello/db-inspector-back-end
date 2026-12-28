@@ -127,6 +127,7 @@ class AiReportService(
             val plan = guard.check(rendered, ctx, ignoreCost = approved)
             val start = System.nanoTime()
             val (columns, rows) = execute("SELECT * FROM ($rendered) ai_previa LIMIT ${limit + 1}", ctx)
+            auditService.logReportRun(reportId, report.name, versionNumber, "previa_ia", rendered, request.parametros, token?.tokenName)
             AiPreviewResponse(
                 colunas = columns,
                 linhas = rows.take(limit),
