@@ -38,6 +38,9 @@ repositories {
 	}
 }
 
+// Spring Boot 4.0.10 traz Tomcat 11.0.27 (GHSA-hjgg-fgrg-v37h, critica). Remover quando o Boot trouxer 11.0.29+.
+extra["tomcat.version"] = "11.0.29"
+
 dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-validation")
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
