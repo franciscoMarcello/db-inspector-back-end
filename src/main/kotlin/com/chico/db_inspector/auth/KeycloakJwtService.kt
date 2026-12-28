@@ -2,19 +2,24 @@ package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
 import tools.jackson.databind.ObjectMapper
-import io.jsonwebtoken.Claims
-import io.jsonwebtoken.Jwts
-import io.jsonwebtoken.security.Jwks
+import com.nimbusds.jose.jwk.JWKSet
+import com.nimbusds.jose.jwk.KeyUse
+import com.nimbusds.jose.jwk.RSAKey
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
+import org.springframework.security.oauth2.jwt.JwtDecoder
+import org.springframework.security.oauth2.jwt.JwtIssuerValidator
+import org.springframework.security.oauth2.jwt.JwtTimestampValidator
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
 import org.springframework.stereotype.Service
 import org.springframework.web.client.RestClient
-import java.security.PublicKey
+import java.security.interfaces.RSAPublicKey
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
-import java.util.Date
 
 /**
  * Valida o access token do Keycloak: so RS256, assinatura pelas chaves publicas do realm (JWKS em
@@ -30,8 +35,9 @@ class KeycloakJwtService(
 ) {
     private val log = LoggerFactory.getLogger(KeycloakJwtService::class.java)
 
+    /** Um decoder por kid, ja com a chave publica, o issuer e a tolerancia de relogio. */
     @Volatile
-    private var keys: Map<String, PublicKey> = emptyMap()
+    private var keys: Map<String, JwtDecoder> = emptyMap()
 
     @Volatile
     private var keysLoadedAt: Instant = Instant.EPOCH
@@ -49,19 +55,12 @@ class KeycloakJwtService(
     fun isKeycloakToken(token: String): Boolean =
         runCatching { readHeader(token).alg == "RS256" }.getOrDefault(false)
 
-    fun validate(token: String): Claims {
+    fun validate(token: String): Map<String, Any> {
         val keycloak = properties.keycloak
         check(keycloak.enabled) { "Login pelo Keycloak desligado" }
         val header = readHeader(token)
         require(header.alg == "RS256") { "Algoritmo JWT '${header.alg}' nao permitido" }
-        val claims = Jwts.parser()
-            .verifyWith(findKey(header.kid))
-            .requireIssuer(keycloak.issuer())
-            .clockSkewSeconds(CLOCK_SKEW_SECONDS)
-            .clock { Date.from(Instant.now(clock)) }
-            .build()
-            .parseSignedClaims(token)
-            .payload
+        val claims = findKey(header.kid).decode(token).claims
         require(claims["azp"]?.toString() == keycloak.clientId) { "Token emitido para outro client" }
         // ID token e refresh token do mesmo client tem typ ID/Refresh: so o access token autoriza a API.
         require(claims["typ"]?.toString() == "Bearer") { "Token do Keycloak nao e de acesso" }
@@ -78,7 +77,7 @@ class KeycloakJwtService(
         )
     }
 
-    private fun findKey(kid: String): PublicKey {
+    private fun findKey(kid: String): JwtDecoder {
         keys[kid]?.let { return it }
         reloadKeysIfDue(kid)
         return keys[kid] ?: throw IllegalArgumentException("Chave '$kid' nao encontrada no JWKS")
@@ -99,17 +98,26 @@ class KeycloakJwtService(
     private fun reloadKeys() {
         val body = http.get().uri(properties.keycloak.jwksUri()).retrieve().body(String::class.java)
             ?: throw IllegalStateException("JWKS vazio")
-        // JwkSet tambem e um Map: `.keys` seriam os nomes dos campos, nao as chaves.
         // O realm publica tambem a chave de criptografia (use=enc, RSA-OAEP): so as de assinatura servem aqui.
-        val loaded = Jwks.setParser().build().parse(body).getKeys()
-            .filter { jwk -> jwk["use"]?.toString().let { it == null || it == "sig" } }
-            .mapNotNull { jwk -> (jwk.toKey() as? PublicKey)?.let { jwk.id to it } }
-            .toMap()
+        val loaded = JWKSet.parse(body).keys
+            .filter { jwk -> jwk.keyUse == null || jwk.keyUse == KeyUse.SIGNATURE }
+            .filterIsInstance<RSAKey>()
+            .associate { jwk -> jwk.keyID to decoderFor(jwk.toRSAPublicKey()) }
         require(loaded.isNotEmpty()) { "JWKS sem chave publica" }
         keys = loaded
         keysLoadedAt = Instant.now(clock)
         log.info("JWKS do Keycloak carregado: {} chave(s)", loaded.size)
     }
+
+    private fun decoderFor(key: RSAPublicKey): JwtDecoder =
+        NimbusJwtDecoder.withPublicKey(key).signatureAlgorithm(SignatureAlgorithm.RS256).build().apply {
+            setJwtValidator(
+                DelegatingOAuth2TokenValidator(
+                    JwtIssuerValidator(properties.keycloak.issuer()),
+                    JwtTimestampValidator(Duration.ofSeconds(CLOCK_SKEW_SECONDS)).apply { setClock(clock) }
+                )
+            )
+        }
 
     private data class JwtHeader(val alg: String, val kid: String)
 

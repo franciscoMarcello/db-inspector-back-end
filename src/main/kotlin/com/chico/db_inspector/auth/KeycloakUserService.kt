@@ -1,7 +1,6 @@
 package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import io.jsonwebtoken.Claims
 import jakarta.transaction.Transactional
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
@@ -36,8 +35,8 @@ class KeycloakUserService(
     private val seenLogins = ConcurrentHashMap.newKeySet<String>()
 
     @Transactional
-    fun principalFor(claims: Claims): AuthUserPrincipal {
-        val keycloakId = claims.subject?.trim().takeUnless { it.isNullOrBlank() }
+    fun principalFor(claims: Map<String, Any>): AuthUserPrincipal {
+        val keycloakId = claims["sub"]?.toString()?.trim().takeUnless { it.isNullOrBlank() }
             ?: throw KeycloakLoginRejectedException("Token do Keycloak sem identificacao do usuario")
         val email = claims["email"]?.toString()?.trim()?.lowercase().takeUnless { it.isNullOrBlank() }
         val emailVerified = claims["email_verified"] == true
@@ -102,7 +101,7 @@ class KeycloakUserService(
         if (changed) userRepository.save(user)
     }
 
-    private fun tokenRoles(claims: Claims): Set<String> {
+    private fun tokenRoles(claims: Map<String, Any>): Set<String> {
         val client = (claims["resource_access"] as? Map<*, *>)?.get(properties.keycloak.clientId) as? Map<*, *>
         return (client?.get("roles") as? List<*>).orEmpty()
             .mapNotNull { role -> role?.toString()?.trim()?.uppercase()?.takeIf { it.isNotBlank() } }
@@ -132,7 +131,7 @@ class KeycloakUserService(
     }
 
     /** O token chega a cada requisicao; auth_time so muda num login novo, entao grava uma vez por login. */
-    private fun auditLogin(keycloakId: String, user: AppUserEntity, claims: Claims) {
+    private fun auditLogin(keycloakId: String, user: AppUserEntity, claims: Map<String, Any>) {
         val authTime = claims["auth_time"] ?: return
         if (!seenLogins.add("$keycloakId|$authTime")) return
         auditService.logSsoLogin(user.id, user.email, authTime, claims["sid"])

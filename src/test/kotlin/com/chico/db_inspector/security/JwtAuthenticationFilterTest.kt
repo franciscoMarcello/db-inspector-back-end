@@ -10,7 +10,6 @@ import com.chico.dbinspector.auth.KeycloakJwtService
 import com.chico.dbinspector.auth.KeycloakLoginRejectedException
 import com.chico.dbinspector.auth.KeycloakUserService
 import com.chico.dbinspector.config.DbInspectorProperties
-import io.jsonwebtoken.Jwts
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -37,7 +36,7 @@ class JwtAuthenticationFilterTest {
         jwtService, userDetailsService, aiTokenService, keycloakJwtService, keycloakUserService, properties
     )
     private val keycloakToken = "eyJhbGciOiJSUzI1NiJ9.corpo.assinatura"
-    private val claims = Jwts.claims().subject("kc-ana-0001").build()
+    private val claims = mapOf<String, Any>("sub" to "kc-ana-0001")
 
     private val token = "rpt_abc"
     private val principal = AuthUserPrincipal(

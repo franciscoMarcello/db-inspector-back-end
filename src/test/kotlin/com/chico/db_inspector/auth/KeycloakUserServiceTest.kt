@@ -1,8 +1,6 @@
 package com.chico.dbinspector.auth
 
 import com.chico.dbinspector.config.DbInspectorProperties
-import io.jsonwebtoken.Claims
-import io.jsonwebtoken.Jwts
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -170,23 +168,22 @@ class KeycloakUserServiceTest {
         assertTrue(ssoLogins().isEmpty())
     }
 
-    private fun claims(emailVerified: Boolean = true, authTime: Long? = null): Claims =
-        Jwts.claims()
-            .subject(SUB)
-            .apply { if (authTime != null) add("auth_time", authTime) }
-            .add("email", "Ana@Rovema.com.br")
-            .add("email_verified", emailVerified)
-            .add("name", "Ana Souza")
-            // Roles de realm e de outros clients nao valem aqui, mesmo com o mesmo nome.
-            .add("realm_access", mapOf("roles" to listOf("ADMIN")))
-            .add(
-                "resource_access",
-                mapOf(
-                    "agroreports" to mapOf("roles" to listOf("analista")),
-                    "sapvema" to mapOf("roles" to listOf("ADMIN"))
-                )
+    private fun claims(emailVerified: Boolean = true, authTime: Long? = null): Map<String, Any> = buildMap {
+        put("sub", SUB)
+        if (authTime != null) put("auth_time", authTime)
+        put("email", "Ana@Rovema.com.br")
+        put("email_verified", emailVerified)
+        put("name", "Ana Souza")
+        // Roles de realm e de outros clients nao valem aqui, mesmo com o mesmo nome.
+        put("realm_access", mapOf("roles" to listOf("ADMIN")))
+        put(
+            "resource_access",
+            mapOf(
+                "agroreports" to mapOf("roles" to listOf("analista")),
+                "sapvema" to mapOf("roles" to listOf("ADMIN"))
             )
-            .build()
+        )
+    }
 
     private companion object {
         const val SUB = "kc-ana-0001"
