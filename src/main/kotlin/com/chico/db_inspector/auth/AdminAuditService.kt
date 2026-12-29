@@ -13,7 +13,8 @@ import java.util.UUID
 
 interface AdminAuditLogRepository : JpaRepository<AdminAuditLogEntity, UUID>
 
-private const val MAX_SQL_LENGTH = 4_000
+// O maior SQL de relatorio hoje tem ~15 mil caracteres: 20 mil guarda a consulta inteira.
+private const val MAX_SQL_LENGTH = 20_000
 
 /** Primeiro IP do X-Forwarded-For (o cliente, atras do Traefik), senao o endereco da conexao. */
 fun HttpServletRequest.clientIp(): String =
@@ -26,7 +27,17 @@ class AdminAuditService(
     private val repository: AdminAuditLogRepository,
     private val objectMapper: ObjectMapper
 ) {
-    fun log(action: String, targetType: String, targetId: String?, details: Map<String, Any?> = emptyMap()) {
+    fun log(action: String, targetType: String, targetId: String?, details: Map<String, Any?> = emptyMap()) =
+        save(action, targetType, targetId, details, actorUserId = null, actorEmail = null)
+
+    private fun save(
+        action: String,
+        targetType: String,
+        targetId: String?,
+        details: Map<String, Any?>,
+        actorUserId: UUID?,
+        actorEmail: String?
+    ) {
         val auth = SecurityContextHolder.getContext().authentication
         val principal = auth?.principal as? AuthUserPrincipal
         val request = (RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes)?.request
@@ -40,8 +51,8 @@ class AdminAuditService(
         val fullDetails = details + requestDetails
 
         val entity = AdminAuditLogEntity(
-            actorUserId = principal?.userId,
-            actorEmail = principal?.username,
+            actorUserId = principal?.userId ?: actorUserId,
+            actorEmail = principal?.username ?: actorEmail,
             action = action,
             targetType = targetType,
             targetId = targetId,
@@ -77,6 +88,11 @@ class AdminAuditService(
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     fun logSsoLogin(userId: UUID?, email: String, authTime: Any, sid: Any?) {
-        log("AUTH_SSO_LOGIN", "USER", userId?.toString(), mapOf("email" to email, "authTime" to authTime, "sid" to sid))
+        // No login ainda nao ha principal no SecurityContext: o ator e o proprio usuario que entrou.
+        save(
+            "AUTH_SSO_LOGIN", "USER", userId?.toString(),
+            mapOf("email" to email, "authTime" to authTime, "sid" to sid),
+            actorUserId = userId, actorEmail = email
+        )
     }
 }

@@ -67,6 +67,18 @@ class AdminAuditServiceTest {
         assertEquals("sid-1", details["sid"])
     }
 
+    // No login SSO ainda nao ha principal no SecurityContext: sem isso actor_email/actor_user_id ficam nulos.
+    @Test
+    fun `logSsoLogin preenche o ator com o usuario que entrou`() {
+        val userId = UUID.randomUUID()
+
+        service.logSsoLogin(userId, "ana@rovema.com.br", 1767000000L, "sid-1")
+
+        val entity = savedEntity()
+        assertEquals(userId, entity.actorUserId)
+        assertEquals("ana@rovema.com.br", entity.actorEmail)
+    }
+
     // Chamados dentro de transacao readOnly (runVersion) ou que pode sofrer rollback (principalFor):
     // sem transacao propria a linha nao e gravada.
     @Test
@@ -104,11 +116,11 @@ class AdminAuditServiceTest {
     }
 
     @Test
-    fun `logReportRun corta sql em 4000`() {
-        service.logReportRun(null, "R", 2, "tela", "x".repeat(5_000), emptyMap(), token = "Alef")
+    fun `logReportRun corta sql em 20000`() {
+        service.logReportRun(null, "R", 2, "tela", "x".repeat(25_000), emptyMap(), token = "Alef")
 
         val details = savedDetails()
-        assertEquals(4_000, (details["sql"] as String).length)
+        assertEquals(20_000, (details["sql"] as String).length)
         assertEquals("Alef", details["token"])
         assertEquals(2, details["versao"])
     }
