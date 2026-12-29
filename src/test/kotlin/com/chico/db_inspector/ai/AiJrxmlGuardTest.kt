@@ -271,4 +271,65 @@ class AiJrxmlGuardTest {
 
         assertEquals("jrxml_nao_compila", problems.single().regra)
     }
+
+    private fun personTemplate(expression: String, image: String) = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <jasperReport name="t" language="java" pageWidth="595" pageHeight="842" columnWidth="555" leftMargin="20" rightMargin="20" topMargin="20" bottomMargin="20">
+            <parameter name="LOGO_URL" class="java.lang.String"/>
+            <parameter name="FMT_NUM" class="java.text.DecimalFormat"/>
+            <field name="valor" class="java.lang.String"/>
+            <detail>
+                <band height="20">
+                    <element kind="image" x="0" y="0" width="100" height="20"><expression><![CDATA[$image]]></expression></element>
+                    <element kind="textField" x="100" y="0" width="200" height="20"><expression><![CDATA[$expression]]></expression></element>
+                </band>
+            </detail>
+        </jasperReport>
+    """.trimIndent()
+
+    private fun personRules(jrxml: String) = guard.problems(jrxml, pessoa = true).map { it.regra }.toSet()
+
+    private val realLogo = "\$P{LOGO_URL} == null || \$P{LOGO_URL}.trim().isEmpty() ? null : new java.net.URL(\$P{LOGO_URL})"
+
+    @Test
+    fun `template de pessoa aceita os padroes dos templates de producao e a IA continua recusando`() {
+        val jrxml = personTemplate(
+            "Integer.parseInt(\$F{valor}) + \$F{valor}.replace(\", \", \"\" + (char) 10).replace(\"a\", \"b\")" +
+                ".replace(\"c\", \"d\").replace(\"e\", \"f\")",
+            realLogo
+        )
+
+        assertEquals(emptySet<String>(), personRules(jrxml))
+        assertTrue(guard.compile(jrxml).second.isEmpty())
+        assertTrue(rules(jrxml).containsAll(setOf("imagem_nao_permitida", "classe_nao_permitida", "expressao_nao_permitida")))
+    }
+
+    @Test
+    fun `template de pessoa continua sem executar codigo`() {
+        listOf(
+            "Runtime.getRuntime().exec(\"id\").toString()",
+            "new java.io.File(\"/tmp/x\").createNewFile()",
+            "Class.forName(\"java.lang.Runtime\")",
+            // o regex de texto veria um literal entre as aspas; o compilador Java ve codigo entre comentarios
+            "\"\" /* \" */ + Runtime.getRuntime().exec(\"id\") /* \" */",
+            "\\u0022\\u002b",
+            "\$F{valor}.getClass().getClassLoader()"
+        ).forEach { expression ->
+            assertTrue(personRules(personTemplate(expression, realLogo)).isNotEmpty(), expression)
+        }
+    }
+
+    @Test
+    fun `imagem do template de pessoa so usa os parametros de logo`() {
+        listOf(
+            "new java.net.URL(\"file:/etc/passwd\")",
+            "\"/etc/passwd\"",
+            "\$F{valor}",
+            "new java.net.URL(String.valueOf('f'))",
+            "new java.net.URL(Long.toString(29234652, 36))"
+        ).forEach { image ->
+            assertTrue("imagem_nao_permitida" in personRules(personTemplate("\$F{valor}", image)), image)
+        }
+        assertEquals(emptySet<String>(), personRules(personTemplate("\$F{valor}", "\$P{LOGO_URL}")))
+    }
 }
