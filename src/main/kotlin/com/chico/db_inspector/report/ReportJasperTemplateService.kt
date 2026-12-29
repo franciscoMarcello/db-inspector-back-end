@@ -1,5 +1,6 @@
 package com.chico.dbinspector.report
 
+import com.chico.dbinspector.ai.AiJrxmlGuard
 import org.springframework.data.domain.Sort
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
@@ -11,7 +12,8 @@ import java.util.UUID
 class ReportJasperTemplateService(
     private val repository: ReportJasperTemplateRepository,
     private val reportRepository: ReportRepository,
-    private val versionService: ReportVersionService
+    private val versionService: ReportVersionService,
+    private val jrxmlGuard: AiJrxmlGuard
 ) {
     fun list(): List<JasperTemplateResponse> =
         repository.findAll(Sort.by(Sort.Direction.ASC, "name"))
@@ -27,6 +29,7 @@ class ReportJasperTemplateService(
         val jrxml = request.jrxml.trim()
         require(name.isNotBlank()) { "Nome do template nao pode ser vazio" }
         require(jrxml.isNotBlank()) { "JRXML nao pode ser vazio" }
+        jrxmlGuard.requirePersonSafe(jrxml)
         if (repository.existsByNameIgnoreCase(name)) {
             throw ResponseStatusException(HttpStatus.CONFLICT, "Ja existe template com esse nome")
         }
@@ -52,6 +55,7 @@ class ReportJasperTemplateService(
         val jrxml = request.jrxml.trim()
         require(name.isNotBlank()) { "Nome do template nao pode ser vazio" }
         require(jrxml.isNotBlank()) { "JRXML nao pode ser vazio" }
+        jrxmlGuard.requirePersonSafe(jrxml)
         if (!entity.name.equals(name, ignoreCase = true) && repository.existsByNameIgnoreCase(name)) {
             throw ResponseStatusException(HttpStatus.CONFLICT, "Ja existe template com esse nome")
         }

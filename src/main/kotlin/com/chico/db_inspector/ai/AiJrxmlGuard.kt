@@ -5,7 +5,9 @@ import net.sf.jasperreports.engine.JasperCompileManager
 import net.sf.jasperreports.engine.JasperReport
 import net.sf.jasperreports.engine.DefaultJasperReportsContext
 import net.sf.jasperreports.engine.JRPropertiesUtil
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Component
+import org.springframework.web.server.ResponseStatusException
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
@@ -55,6 +57,11 @@ class AiJrxmlGuard {
             "java.math.BigDecimal", "java.math.BigInteger", "java.util.Date", "java.sql.Date", "java.sql.Timestamp",
             "java.sql.Time", "java.time.LocalDate", "java.time.LocalDateTime", "java.io.InputStream", FORMAT_CLASS
         )
+
+        // Template escrito por pessoa (TEMPLATE_WRITE): o que os templates reais de producao usam a mais.
+        private val personIdentifiers = setOf("net", "URL", "parseInt", "char")
+        private val personDeclaredClasses = setOf("java.text.DecimalFormat")
+        private val logoPlaceholders = setOf("\$P{LOGO_STREAM}", "\$P{LOGO_URL}")
 
         private val forbiddenTags = setOf(
             "scriptlet", "import", "template", "subreport", "datasetRun", "connectionExpression",
@@ -107,8 +114,11 @@ class AiJrxmlGuard {
         private val bigNumber = Regex("(?<![A-Za-z_$])\\d{5,}")
     }
 
-    /** Problemas de seguranca do JRXML, sem compilar nada. */
-    fun problems(jrxml: String, caminho: String = "jrxml"): List<AiProblem> {
+    /**
+     * Problemas de seguranca do JRXML, sem compilar nada. [pessoa] = template escrito por pessoa: mantem tudo que
+     * impede execucao de codigo e leitura de arquivo/URL, sem os limites de memoria pensados para a IA.
+     */
+    fun problems(jrxml: String, caminho: String = "jrxml", pessoa: Boolean = false): List<AiProblem> {
         val problems = mutableListOf<AiProblem>()
         if (Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(jrxml)) {
             return listOf(AiProblem(caminho, "jrxml_dtd_proibido", "Remova <!DOCTYPE> e <!ENTITY> do JRXML"))
@@ -142,7 +152,9 @@ class AiJrxmlGuard {
             forbiddenAttributes.filter { element.hasAttribute(it) }.forEach { attribute ->
                 problems += AiProblem(caminho, "atributo_nao_permitido", "Atributo '$attribute' nao e permitido em <$tag>", lineOf(jrxml, attribute))
             }
-            element.getAttribute("class").takeIf { it.isNotBlank() && it !in allowedDeclaredClasses }?.let { className ->
+            element.getAttribute("class").takeIf {
+                it.isNotBlank() && it !in allowedDeclaredClasses && !(pessoa && it in personDeclaredClasses)
+            }?.let { className ->
                 problems += AiProblem(
                     caminho, "classe_nao_permitida",
                     "Tipo '$className' nao e permitido em <$tag>. Use tipos simples (String, BigDecimal, Double, Integer, Date...)",
@@ -159,11 +171,11 @@ class AiJrxmlGuard {
                 }
             }
             if (tag == "expression" || tag.endsWith("Expression")) {
-                problems += expressionProblems(element.textContent.orEmpty(), caminho, jrxml)
+                problems += expressionProblems(element.textContent.orEmpty(), caminho, jrxml, pessoa)
             }
             if (kind == "image") {
                 val expression = element.childElements().firstOrNull { it.localName() == "expression" }?.textContent.orEmpty()
-                if (expression.replace(Regex("\\s+"), "") != "\$P{LOGO_STREAM}") {
+                if (expression.replace(Regex("\\s+"), "") != "\$P{LOGO_STREAM}" && !(pessoa && isLogoOnly(expression))) {
                     problems += AiProblem(
                         caminho, "imagem_nao_permitida",
                         "Imagem so pode ser o logo: <expression><![CDATA[\$P{LOGO_STREAM}]]></expression>, " +
@@ -174,6 +186,13 @@ class AiJrxmlGuard {
             }
         }
         return problems.distinct()
+    }
+
+    /** Recusa (400) template de pessoa que executaria codigo no servidor ao compilar ou gerar o PDF. */
+    fun requirePersonSafe(jrxml: String) {
+        problems(jrxml, pessoa = true).firstOrNull()?.let {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "JRXML recusado: ${it.mensagem}")
+        }
     }
 
     /** Campos declarados (<field name>), para conferir contra as colunas do SQL. */
@@ -192,52 +211,23 @@ class AiJrxmlGuard {
         null to listOf(AiProblem(caminho, "jrxml_nao_compila", (ex.message ?: "Falha ao compilar o JRXML").take(1_500)))
     }
 
-    private fun expressionProblems(expression: String, caminho: String, jrxml: String): List<AiProblem> {
+    /**
+     * Imagem montada so com os parametros de logo do servidor. Sem aspas nem digitos: texto, char ou
+     * Long.toString(n, 36) montariam outro caminho ("file:/etc/...", URL interna).
+     */
+    private fun isLogoOnly(expression: String): Boolean =
+        logoPlaceholders.fold(expression) { rest, logo -> rest.replace(logo, " ") }.matches(Regex("[A-Za-z.\\s()=|!?:]*"))
+
+    private fun expressionProblems(expression: String, caminho: String, jrxml: String, pessoa: Boolean): List<AiProblem> {
         val line = lineOf(jrxml, expression.trim().take(40))
         if (unicodeEscape.containsMatchIn(expression)) {
             return listOf(AiProblem(caminho, "escape_unicode_proibido", "Nao use \\uXXXX em expressoes", line))
         }
-        if (expression.length > MAX_EXPRESSION_LENGTH) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "Expressao com mais de $MAX_EXPRESSION_LENGTH caracteres", line))
-        }
-        // Comentario Java (/**/ no meio de "x".replace/**/(...)) escaparia dos regex que contam chamadas.
+        // Comentario Java esconde codigo dos regex: /* " */ codigo /* " */ parece um texto literal para eles.
         if (expression.replace(stringLiteral, "\"\"").let { it.contains("/*") || it.contains("//") }) {
             return listOf(AiProblem(caminho, "expressao_nao_permitida", "Comentarios (/* */ ou //) nao sao permitidos em expressao", line))
         }
-        // O formato de String.format e o que define a largura: tem de ser um texto literal (ja limitado).
-        if (formatCall.findAll(expression).count() != formatWithLiteral.findAll(expression).count()) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "String.format so aceita um texto literal como formato", line))
-        }
-        if (fieldReference.findAll(expression).count() > MAX_FIELD_REFERENCES) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "Mais de $MAX_FIELD_REFERENCES referencias a campo/parametro na mesma expressao", line))
-        }
-        val replaces = replaceCall.findAll(expression).count()
-        if (replaces > MAX_REPLACE_CALLS) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "Mais de $MAX_REPLACE_CALLS chamadas a replace na mesma expressao", line))
-        }
-        val literalReplaces = replaceWithLiterals.findAll(expression).toList()
-        if (literalReplaces.size != replaces) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "replace so aceita dois textos literais: replace(\"a\", \"b\")", line))
-        }
-        literalReplaces.forEach { match ->
-            val replacement = match.groupValues[3].ifEmpty { match.groupValues[2].removeSurrounding("'") }
-            if (replacement.length > MAX_REPLACEMENT_LENGTH) {
-                return listOf(AiProblem(caminho, "expressao_nao_permitida", "Texto novo do replace com mais de $MAX_REPLACEMENT_LENGTH caracteres", line))
-            }
-        }
-        stringLiteral.findAll(expression).map { it.value }.forEach { literal ->
-            when {
-                literal.length > MAX_LITERAL_LENGTH ->
-                    return listOf(AiProblem(caminho, "expressao_nao_permitida", "Texto com mais de $MAX_LITERAL_LENGTH caracteres em expressao", line))
-                wideFormat.containsMatchIn(literal) ->
-                    return listOf(AiProblem(caminho, "expressao_nao_permitida", "Largura ou precisao de formato acima de 99 em $literal", line))
-                hugeExponent.containsMatchIn(literal) ->
-                    return listOf(AiProblem(caminho, "expressao_nao_permitida", "Numero com expoente grande demais em $literal", line))
-            }
-        }
-        if (bigNumber.containsMatchIn(expression.replace(stringLiteral, "\"\""))) {
-            return listOf(AiProblem(caminho, "expressao_nao_permitida", "Numero literal com mais de 4 digitos (escala ou tamanho enorme)", line))
-        }
+        if (!pessoa) resourceProblem(expression, caminho, line)?.let { return listOf(it) }
         val code = expression
             .replace(stringLiteral, "\"\"")
             .replace(charLiteral, "' '")
@@ -247,7 +237,9 @@ class AiJrxmlGuard {
         listOf("{", "}", ";", "@", "->", "::", "`", "$").filter { code.contains(it) }.forEach { token ->
             problems += AiProblem(caminho, "expressao_nao_permitida", "Expressao nao pode conter '$token': ${expression.trim().take(120)}", line)
         }
-        identifier.findAll(code).map { it.value }.filter { it != "__V__" && it !in allowedIdentifiers }.distinct().forEach { name ->
+        identifier.findAll(code).map { it.value }
+            .filter { it != "__V__" && it !in allowedIdentifiers && !(pessoa && it in personIdentifiers) }
+            .distinct().forEach { name ->
             problems += AiProblem(
                 caminho, "expressao_nao_permitida",
                 "'$name' nao e permitido em expressao. Use \$P{FMT} (moeda, numero, inteiro, percentual, data, dataHora, texto) " +
@@ -256,6 +248,48 @@ class AiJrxmlGuard {
             )
         }
         return problems
+    }
+
+    /** Limites de memoria e tamanho (so para a IA): texto, format, replace e numeros grandes. */
+    private fun resourceProblem(expression: String, caminho: String, line: Int?): AiProblem? {
+        if (expression.length > MAX_EXPRESSION_LENGTH) {
+            return AiProblem(caminho, "expressao_nao_permitida", "Expressao com mais de $MAX_EXPRESSION_LENGTH caracteres", line)
+        }
+        // O formato de String.format e o que define a largura: tem de ser um texto literal (ja limitado).
+        if (formatCall.findAll(expression).count() != formatWithLiteral.findAll(expression).count()) {
+            return AiProblem(caminho, "expressao_nao_permitida", "String.format so aceita um texto literal como formato", line)
+        }
+        if (fieldReference.findAll(expression).count() > MAX_FIELD_REFERENCES) {
+            return AiProblem(caminho, "expressao_nao_permitida", "Mais de $MAX_FIELD_REFERENCES referencias a campo/parametro na mesma expressao", line)
+        }
+        val replaces = replaceCall.findAll(expression).count()
+        if (replaces > MAX_REPLACE_CALLS) {
+            return AiProblem(caminho, "expressao_nao_permitida", "Mais de $MAX_REPLACE_CALLS chamadas a replace na mesma expressao", line)
+        }
+        val literalReplaces = replaceWithLiterals.findAll(expression).toList()
+        if (literalReplaces.size != replaces) {
+            return AiProblem(caminho, "expressao_nao_permitida", "replace so aceita dois textos literais: replace(\"a\", \"b\")", line)
+        }
+        literalReplaces.forEach { match ->
+            val replacement = match.groupValues[3].ifEmpty { match.groupValues[2].removeSurrounding("'") }
+            if (replacement.length > MAX_REPLACEMENT_LENGTH) {
+                return AiProblem(caminho, "expressao_nao_permitida", "Texto novo do replace com mais de $MAX_REPLACEMENT_LENGTH caracteres", line)
+            }
+        }
+        stringLiteral.findAll(expression).map { it.value }.forEach { literal ->
+            when {
+                literal.length > MAX_LITERAL_LENGTH ->
+                    return AiProblem(caminho, "expressao_nao_permitida", "Texto com mais de $MAX_LITERAL_LENGTH caracteres em expressao", line)
+                wideFormat.containsMatchIn(literal) ->
+                    return AiProblem(caminho, "expressao_nao_permitida", "Largura ou precisao de formato acima de 99 em $literal", line)
+                hugeExponent.containsMatchIn(literal) ->
+                    return AiProblem(caminho, "expressao_nao_permitida", "Numero com expoente grande demais em $literal", line)
+            }
+        }
+        if (bigNumber.containsMatchIn(expression.replace(stringLiteral, "\"\""))) {
+            return AiProblem(caminho, "expressao_nao_permitida", "Numero literal com mais de 4 digitos (escala ou tamanho enorme)", line)
+        }
+        return null
     }
 
     private fun secureFactory(): DocumentBuilderFactory = DocumentBuilderFactory.newInstance().apply {

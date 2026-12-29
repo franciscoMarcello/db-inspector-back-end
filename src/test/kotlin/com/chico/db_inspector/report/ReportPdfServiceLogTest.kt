@@ -74,4 +74,15 @@ class ReportPdfServiceLogTest {
         assertTrue(!text.contains("campo_inexistente_secreto"), text)
         assertEquals(null, appender.list.firstNotNullOfOrNull { it.throwableProxy })
     }
+
+    @Test
+    fun `template que executaria codigo e recusado antes de compilar`() {
+        val execution = ExecutionResult("q", listOf("n"), listOf(mapOf("n" to 1L)), 1)
+        val unsafe = entity(jrxml("n", "Runtime.getRuntime().exec(\"id\").toString()"))
+
+        val ex = assertThrows<ResponseStatusException> { service.generatePdf(id, unsafe, execution, ReportRunRequest()) }
+
+        assertEquals(400, ex.statusCode.value())
+        assertTrue(ex.reason.orEmpty().startsWith("JRXML recusado"), ex.reason)
+    }
 }

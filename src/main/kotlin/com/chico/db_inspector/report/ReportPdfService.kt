@@ -1,5 +1,6 @@
 package com.chico.dbinspector.report
 
+import com.chico.dbinspector.ai.AiJrxmlGuard
 import net.sf.jasperreports.engine.DefaultJasperReportsContext
 import net.sf.jasperreports.engine.JRException
 import net.sf.jasperreports.engine.JRField
@@ -25,7 +26,7 @@ import java.time.ZonedDateTime
 import java.util.Date
 
 @Service
-class ReportPdfService {
+class ReportPdfService(private val jrxmlGuard: AiJrxmlGuard = AiJrxmlGuard()) {
     companion object {
         private const val LOGO_RESOURCE_PATH = "reports/logo.png"
         private const val JASPER_JDT_COMPILER = "net.sf.jasperreports.jdt.JRJdtCompiler"
@@ -45,6 +46,8 @@ class ReportPdfService {
             "Relatorio sem template Jasper vinculado"
         )
 
+        // Toda compilacao passa aqui, inclusive templates gravados antes da checagem na gravacao.
+        jrxmlGuard.requirePersonSafe(jasperTemplate.jrxml)
         val sanitizedJrxml = sanitizeJrxml(jasperTemplate.jrxml)
         val templateBytes = sanitizedJrxml.toByteArray(StandardCharsets.UTF_8)
 
