@@ -25,7 +25,7 @@ class AiSqlGuardTest {
         val sql = """
             WITH colheita AS (
                 SELECT c.id, c.status, c.dt FROM agricola.colheita c
-                WHERE c.status IN ('E', 'A') AND c.obs <> 'nextval(x) -- nao e comentario'
+                WHERE c.status IN ('E', 'A') AND c.obs <> 'proximo(x) -- nao e comentario'
             )
             SELECT status, count(*) FROM colheita WHERE dt >= :dataInicio GROUP BY status
         """.trimIndent()
@@ -92,8 +92,14 @@ class AiSqlGuardTest {
     }
 
     @Test
-    fun `comentario e funcao dentro de texto nao contam`() {
-        assertEquals(emptySet<String>(), rules("SELECT 'a -- b', E'it\\'s /* x */', \$\$nextval(1)\$\$ AS t"))
+    fun `comentario dentro de texto nao conta`() {
+        assertEquals(emptySet<String>(), rules("SELECT 'a -- b', E'it\\'s /* x */', \$\$proximo(1)\$\$ AS t"))
+    }
+
+    @Test
+    fun `funcao proibida dentro de texto tambem e recusada`() {
+        // De proposito: o ReadOnlySqlValidator le o texto bruto para que comentario com aspa nao esconda a chamada.
+        assertTrue("somente_leitura" in rules("SELECT \$\$nextval(1)\$\$ AS t"))
     }
 
     @Test

@@ -33,18 +33,8 @@ class AiSqlGuard(
     private val objectMapper: ObjectMapper
 ) {
     companion object {
-        /** Funcoes com efeito colateral, acesso a arquivo/rede ou que executam SQL vindo de texto. */
-        private val blockedFunctions = listOf(
-            "nextval", "setval", "set_config", "pg_sleep\\w*", "pg_notify",
-            "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile",
-            "pg_switch_wal", "pg_create_restore_point", "pg_promote", "pg_backup_\\w+", "pg_start_backup",
-            "pg_stop_backup", "pg_stat_reset\\w*", "pg_read_\\w+", "pg_ls_\\w+", "pg_stat_file", "pg_file_\\w+",
-            "pg_\\w*advisory\\w*", "pg_\\w*replication\\w*", "pg_\\w*_slot\\w*", "pg_logical_\\w+",
-            "pg_import_system_collations", "lo_\\w+", "dblink\\w*",
-            "\\w*_to_xml\\w*", "\\w*_to_xmlschema"
-        )
         private val blockedFunctionRegex =
-            Regex("\\b(${blockedFunctions.joinToString("|")})\\s*\\(", RegexOption.IGNORE_CASE)
+            Regex("\\b(${ReadOnlySqlValidator.blockedFunctions.joinToString("|")})\\s*\\(", RegexOption.IGNORE_CASE)
 
         /** Alem das palavras do ReadOnlySqlValidator. */
         private val extraWriteKeywords =
